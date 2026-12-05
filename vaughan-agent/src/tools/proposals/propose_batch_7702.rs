@@ -164,6 +164,10 @@ impl Tool for ProposeBatch7702Tool {
 }
 
 #[cfg(test)]
+#[path = "../../../../test-support/anvil.rs"]
+mod anvil_support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use alloy::primitives::address;
@@ -177,12 +181,12 @@ mod tests {
     }
 
     impl AnvilGuard {
-        fn spawn(port: u16) -> Self {
-            let child = Command::new("anvil")
-                .args(["-p", &port.to_string(), "--silent"])
-                .spawn()
-                .expect("anvil on PATH");
-            std::thread::sleep(Duration::from_millis(400));
+        fn spawn() -> Self {
+            let (child, port) = super::anvil_support::spawn_on_free_port(
+                Command::new("anvil"),
+                Duration::from_secs(10),
+            )
+            .expect("start anvil");
             Self {
                 child,
                 rpc_url: format!("http://127.0.0.1:{port}"),
@@ -198,7 +202,7 @@ mod tests {
 
     #[tokio::test]
     async fn undelegated_eoa_batch_stamps_sim_success_false() {
-        let anvil = AnvilGuard::spawn(8560);
+        let anvil = AnvilGuard::spawn();
         let sender = address!("f39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
         let context = ToolContext {
             rpc_url: anvil.rpc_url.clone(),

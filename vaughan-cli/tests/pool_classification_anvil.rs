@@ -5,8 +5,7 @@
 //! 2. `LiveSwapQuoter::quote_dca` correctly classifies real V2 pair bytecode as `DexSwapKind::V2`.
 //! 3. `LiveSwapQuoter::quote_dca` fails closed (`DexSwapKind::Unknown`) for contracts with neither shape.
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use alloy::primitives::aliases::{I24, U112, U160};
@@ -147,13 +146,8 @@ fn assemble_dispatcher(routes: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     bytecode
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
 
 struct Anvil {
     child: Child,
@@ -162,13 +156,10 @@ struct Anvil {
 
 impl Anvil {
     fn start() -> Self {
-        let port = free_port();
-        let child = Command::new("anvil")
-            .args(["--port", &port.to_string(), "--chain-id", "943", "--silent"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "943"]);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self { child, port };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

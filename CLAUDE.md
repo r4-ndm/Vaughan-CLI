@@ -177,7 +177,7 @@ listed here requires approval before it is added.
 cargo build --workspace          # build
 cargo run -p vaughan-cli         # run the wallet TUI (or: vaughan after install)
 cargo run -p vaughan-cli -- balance   # CLI subcommand (dev)
-cargo test --workspace           # tests
+cargo test --workspace           # tests; unset VAUGHAN_SIGNER_* first (audit.sh --with-tests does)
 cargo fmt --check                # formatting
 cargo clippy --workspace --all-targets -- -D warnings   # lint incl. tests (warnings = errors)
 cargo audit                               # RustSec advisories (cargo install cargo-audit)
@@ -198,6 +198,7 @@ vaughan-core/src/
 vaughan-railgun/src/           # opt-in RAILGUN (feature `enabled`; wraps pinned railgun-rust)
 vaughan-tui/src/               # ratatui app: onboarding, unlock, dashboard, send, receive, settings
 vaughan-agent/skills/          # agent playbooks (any MCP host) — start at skills/INDEX.md
+test-support/anvil.rs          # the only way tests start anvil (`--port 0`; via `#[path]`)
 REQUIREMENTS.md  PLAN.md  TASKS.md   # requirements / plan / task backlog
 ```
 

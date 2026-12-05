@@ -20,6 +20,17 @@ ignore = [
     # needs ruzstd ^0.9 and wasmer 6.1 pins object ^0.32, so only a newer railgun-rust
     # rev (or wasmer 7.x) clears it.
     "RUSTSEC-2026-0344",
+
+    # curve25519-dalek 4.1.3 — wrong scalar-multiplication results in the AVX-512 backend.
+    # RAILGUN stack only: pinned railgun-rust needs x25519-dalek 2 / ed25519-dalek 2
+    # (curve25519-dalek ^4); not compiled without --features railgun. No fixed 4.x
+    # exists (patched >= 5.1.0). For 4.0.0–4.1.3 the AVX-512 backend is only selected
+    # when built with a NIGHTLY compiler; rust-toolchain.toml pins stable, and nothing
+    # in CI or scripts/ sets a curve25519_dalek_backend cfg. The 5.x copy in the same
+    # graph is bumped to 5.1.0 (fixed). Revisit if the toolchain pin ever moves to
+    # nightly. Unblocks when railgun-rust moves to curve25519-dalek >= 5.1 (bump via
+    # docs/decisions/railgun-go-no-go.md).
+    "RUSTSEC-2026-0620",
 ]
 
 # Unmaintained/yanked notices stay visible (they are printed, not fatal). If one of

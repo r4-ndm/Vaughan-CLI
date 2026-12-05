@@ -6,8 +6,7 @@
 //! Requires `anvil` on PATH. Chain id 943 matches the built-in testnet so
 //! signing hits this node.
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -32,6 +31,9 @@ const ACCOUNT_8: &str = "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f";
 /// 1_000 tokens at 18 decimals.
 const THOUSAND_TOKENS: u128 = 1_000 * 10u128.pow(18);
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct Anvil {
     child: Child,
     url: String,
@@ -46,35 +48,19 @@ impl Drop for Anvil {
 
 impl Anvil {
     fn start() -> Self {
-        Self::start_with(&["--silent"])
+        Self::start_with(&[])
     }
 
     /// Automine off so pending txs stay replaceable (cancel / speed-up).
     fn start_no_mining() -> Self {
-        Self::start_with(&["--silent", "--no-mining"])
+        Self::start_with(&["--no-mining"])
     }
 
     fn start_with(extra: &[&str]) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut args = vec![
-            "--port".to_string(),
-            port.to_string(),
-            "--chain-id".to_string(),
-            "943".to_string(),
-        ];
-        for a in extra {
-            args.push((*a).to_string());
-        }
-        let child = Command::new("anvil")
-            .args(&args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "943"]).args(extra);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self {
             child,
             url: format!("http://127.0.0.1:{port}"),

@@ -9,20 +9,20 @@ use url::Url;
 
 use vaughan_agent::tools::{default_sensory_registry, ToolContext};
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct AnvilGuard {
     child: Child,
     rpc_url: String,
 }
 
 impl AnvilGuard {
-    fn spawn(port: u16) -> Self {
-        let child = Command::new("anvil")
-            .args(["-p", &port.to_string(), "--silent"])
-            .spawn()
-            .expect("Failed to start Anvil. Make sure Foundry/Anvil is installed.");
-
-        std::thread::sleep(Duration::from_millis(400));
-        let rpc_url = format!("http://127.0.0.1:{}", port);
+    fn spawn() -> Self {
+        let (child, port) =
+            anvil_support::spawn_on_free_port(Command::new("anvil"), Duration::from_secs(10))
+                .expect("start anvil");
+        let rpc_url = format!("http://127.0.0.1:{port}");
         Self { child, rpc_url }
     }
 }
@@ -35,7 +35,7 @@ impl Drop for AnvilGuard {
 
 #[tokio::test]
 async fn test_tool_registry_and_sensory_tools_with_anvil() {
-    let anvil = AnvilGuard::spawn(8555);
+    let anvil = AnvilGuard::spawn();
     let registry = default_sensory_registry();
     let defs = registry.definitions();
 
@@ -142,7 +142,7 @@ async fn test_tool_registry_and_sensory_tools_with_anvil() {
 
 #[tokio::test]
 async fn test_get_dex_reserves_spot_price_on_anvil() {
-    let anvil = AnvilGuard::spawn(8556);
+    let anvil = AnvilGuard::spawn();
     let registry = default_sensory_registry();
     let pair_addr = address!("2222222222222222222222222222222222222222");
     let token0 = address!("3333333333333333333333333333333333333333");

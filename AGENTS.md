@@ -19,7 +19,7 @@ scripts/install-vaughan.sh                  # install release build WITH railgun
 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                      # needs anvil (Foundry v1.2.1) on PATH
+cargo test --workspace                      # needs anvil (Foundry v1.2.1) on PATH; VAUGHAN_SIGNER_* unset
 scripts/railgun-parity.sh                   # upstream RAILGUN parity (opt-in stack)
 
 scripts/audit.sh                            # mechanical audit gate
@@ -45,6 +45,10 @@ opinion.
 | `vaughan-agent` | AI agent tools and proposals |
 | `vaughan-mcp` / `vaughan-provider` | agent surface and local EIP-1193 RPC |
 | `crates/wiz4rd-math`, `crates/wiz4rd-sdk` | Uniswap V3 tick/swap math, pool/swap/LP tx builders |
+
+Integration tests start anvil only through `test-support/anvil.rs` (std-only, pulled in
+with `#[path]`, not a crate): `--port 0` lets anvil bind a free port itself. Picking a
+port first, or hardcoding one, races parallel tests and other processes.
 
 ## Rules (single source of truth)
 

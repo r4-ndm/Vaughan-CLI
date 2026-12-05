@@ -3,8 +3,7 @@
 //! Tests capability fingerprinting, PUSH4 selector extraction, dynamic calls,
 //! and factory pair discovery against local Anvil and forked mainnet nodes.
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use alloy::primitives::{address, Address, Bytes, U256};
@@ -16,6 +15,9 @@ use vaughan_core::browser::events::{PairDiscovery, PAIR_CREATED_TOPIC};
 use vaughan_core::browser::probe::ContractFingerprint;
 use vaughan_core::browser::BrowserEngine;
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct Anvil {
     child: Child,
     port: u16,
@@ -23,17 +25,10 @@ struct Anvil {
 
 impl Anvil {
     fn start() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let child = Command::new("anvil")
-            .args(["--port", &port.to_string(), "--chain-id", "943", "--silent"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "943"]);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self { child, port };
 
         // Wait for RPC readiness

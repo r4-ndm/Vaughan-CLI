@@ -15,6 +15,7 @@
 mod confirm;
 mod deploy;
 mod enable;
+mod explorer;
 pub(crate) mod helpers;
 mod input;
 mod jobs;

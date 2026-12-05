@@ -13,20 +13,20 @@ use vaughan_agent::proposal::TxProposal;
 use vaughan_agent::sentient::{CircuitBreakerConfig, SentientTrader};
 use vaughan_agent::tools::{default_assist_registry, default_sensory_registry, ToolContext};
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct AnvilGuard {
     child: Child,
     rpc_url: String,
 }
 
 impl AnvilGuard {
-    fn spawn(port: u16) -> Self {
-        let child = Command::new("anvil")
-            .args(["-p", &port.to_string(), "--silent"])
-            .spawn()
-            .expect("Failed to start Anvil node.");
-
-        std::thread::sleep(Duration::from_millis(400));
-        let rpc_url = format!("http://127.0.0.1:{}", port);
+    fn spawn() -> Self {
+        let (child, port) =
+            anvil_support::spawn_on_free_port(Command::new("anvil"), Duration::from_secs(10))
+                .expect("start anvil");
+        let rpc_url = format!("http://127.0.0.1:{port}");
         Self { child, rpc_url }
     }
 }
@@ -39,7 +39,7 @@ impl Drop for AnvilGuard {
 
 #[tokio::test]
 async fn test_agent_sensory_inspection_against_anvil() {
-    let anvil = AnvilGuard::spawn(8558);
+    let anvil = AnvilGuard::spawn();
     let provider: RootProvider<Ethereum> =
         RootProvider::new_http(Url::parse(&anvil.rpc_url).unwrap());
 
@@ -85,7 +85,7 @@ async fn test_agent_sensory_inspection_against_anvil() {
 
 #[tokio::test]
 async fn test_agent_proposal_to_human_approval_to_broadcast_flow() {
-    let anvil = AnvilGuard::spawn(8559);
+    let anvil = AnvilGuard::spawn();
     let rpc_url = anvil.rpc_url.clone();
     let provider: RootProvider<Ethereum> = RootProvider::new_http(Url::parse(&rpc_url).unwrap());
 
@@ -159,7 +159,7 @@ async fn test_agent_proposal_to_human_approval_to_broadcast_flow() {
 
 #[tokio::test]
 async fn test_sentient_mode_circuit_breaker_soft_rejects_slippage() {
-    let anvil = AnvilGuard::spawn(8560);
+    let anvil = AnvilGuard::spawn();
     let rpc_url = anvil.rpc_url.clone();
 
     let burner: PrivateKeySigner =
@@ -209,7 +209,7 @@ async fn test_sentient_mode_circuit_breaker_soft_rejects_slippage() {
 
 #[tokio::test]
 async fn test_agent_v3_dex_swap_proposal_simulation_and_broadcast() {
-    let anvil = AnvilGuard::spawn(8561);
+    let anvil = AnvilGuard::spawn();
     let rpc_url = anvil.rpc_url.clone();
     let provider: RootProvider<Ethereum> = RootProvider::new_http(Url::parse(&rpc_url).unwrap());
 

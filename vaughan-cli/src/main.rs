@@ -1291,8 +1291,29 @@ mod tests {
         }
     }
 
+    /// Pins signer mode OFF for the current test thread, so these tests write their
+    /// policy to a plain tempdir regardless of `VAUGHAN_SIGNER_STORE`. That variable
+    /// is process-global and `serve.rs` tests set it concurrently; without the pin,
+    /// `save_policy` would fail closed with `signer_store_unavailable` whenever the
+    /// two overlapped. The thread-local override is checked before the env var.
+    struct SignerModeOff;
+
+    impl SignerModeOff {
+        fn pin() -> Self {
+            vaughan_agent::set_signer_mode_override(Some(false));
+            Self
+        }
+    }
+
+    impl Drop for SignerModeOff {
+        fn drop(&mut self) {
+            vaughan_agent::set_signer_mode_override(None);
+        }
+    }
+
     #[test]
     fn sentient_cli_refuses_unparseable_value_or_destination() {
+        let _signer_off = SignerModeOff::pin();
         let dir = tempfile::tempdir().unwrap();
         let policy = vaughan_agent::sentient::AgentSessionPolicy {
             allow_transfer_to: vec!["0x1111111111111111111111111111111111111111".into()],
@@ -1331,6 +1352,7 @@ mod tests {
 
     #[test]
     fn sentient_cli_refuses_non_empty_calldata() {
+        let _signer_off = SignerModeOff::pin();
         let dir = tempfile::tempdir().unwrap();
         let valid_to = "0x1111111111111111111111111111111111111111";
         let policy = vaughan_agent::sentient::AgentSessionPolicy {
@@ -1366,6 +1388,7 @@ mod tests {
 
     #[test]
     fn test_gate_and_reserve_sentient_send_returns_key_and_releases() {
+        let _signer_off = SignerModeOff::pin();
         let dir = tempfile::tempdir().unwrap();
         let valid_to = "0x1111111111111111111111111111111111111111";
         let policy = vaughan_agent::sentient::AgentSessionPolicy {

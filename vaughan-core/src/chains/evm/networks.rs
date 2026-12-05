@@ -18,18 +18,39 @@ pub struct RpcEndpoint {
 ///
 /// Precedence: `session_override` (CLI `--rpc-url`) → `persisted_primary` (Settings)
 /// → built-in default. Fallbacks are every other known endpoint for the network.
+///
+/// A `session_override` is exclusive: it gets **no** fallbacks. `--rpc-url` names a dev
+/// node or a dedicated provider, and the adapter's fallback is silent and sticky — one
+/// transport error would otherwise move reads *and broadcasts* to the public endpoints
+/// for the rest of the session (a tx signed for an anvil fork of chain 369 reaching
+/// `rpc.pulsechain.com`; a private-relay send landing in the public mempool). An
+/// unreachable override must fail loudly instead.
+///
+/// The same holds for a Settings primary the user **typed in** (a URL that is not one of
+/// the network's known public endpoints): a hand-entered node is almost always a private
+/// node or a protected relay, so it gets no public fallbacks either. Picking one of the
+/// built-in public endpoints keeps the others as fallbacks — nothing private can leak
+/// between public nodes, and the user keeps the resilience.
 pub fn resolve_rpc_endpoints(
     net: &EvmNetworkConfig,
     persisted_primary: Option<&str>,
     session_override: Option<&str>,
 ) -> (String, Vec<String>) {
-    let primary = session_override
+    if let Some(url) = session_override {
+        return (url.to_string(), Vec::new());
+    }
+    let known = net.known_rpc_endpoints();
+    if let Some(url) = persisted_primary {
+        if !known.iter().any(|e| e.url == url) {
+            return (url.to_string(), Vec::new());
+        }
+    }
+    let primary = persisted_primary
         .map(str::to_string)
-        .or_else(|| persisted_primary.map(str::to_string))
         .unwrap_or_else(|| net.rpc_url.clone());
 
     let mut fallbacks = Vec::new();
-    for endpoint in net.known_rpc_endpoints() {
+    for endpoint in known {
         if endpoint.url != primary && !fallbacks.contains(&endpoint.url) {
             fallbacks.push(endpoint.url);
         }
@@ -233,6 +254,11 @@ pub fn ethereum_mainnet() -> EvmNetworkConfig {
 ///
 /// Gas is typically fractions of a gwei, so the default priority fee is 0.01
 /// gwei instead of Ethereum's 1.5 gwei (audit finding 4.2).
+///
+/// Explorer links go to Codex Scan. Its chain slug (`/pls`) is part of the base,
+/// so pages resolve as `/pls/address/0x…` and `/pls/tx/0x…`. ABI fetches still
+/// use PulseScan's Blockscout `getabi` API (`browser::abi`), which Codex Scan
+/// does not offer.
 pub fn pulsechain_mainnet() -> EvmNetworkConfig {
     EvmNetworkConfig::new(
         "pulsechain",
@@ -251,7 +277,7 @@ pub fn pulsechain_mainnet() -> EvmNetworkConfig {
         "https://rpc.gigatheminter.com",
     ])
     .with_priority_fee_wei(10_000_000) // 0.01 gwei
-    .with_explorer("https://scan.pulsechain.com")
+    .with_explorer("https://scan.codex.io/pls")
 }
 
 /// PulseChain testnet v4 (chain id 943).
@@ -505,7 +531,22 @@ mod tests {
             )
         );
         let main = explorer_address_url(369, pool).unwrap();
-        assert!(main.starts_with("https://scan.pulsechain.com/address/"));
+        assert_eq!(
+            main,
+            format!(
+                "https://scan.codex.io/pls/address/{}",
+                pool.to_checksum(None)
+            )
+        );
+        let tx = explorer_tx_url(
+            369,
+            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .unwrap();
+        assert_eq!(
+            tx,
+            "https://scan.codex.io/pls/tx/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
     }
 
     #[test]
@@ -592,6 +633,36 @@ mod tests {
             .fallback_rpc_urls
             .iter()
             .any(|u| u.contains("publicnode")));
+    }
+
+    #[test]
+    fn resolve_rpc_endpoints_session_override_is_exclusive() {
+        let net = pulsechain_mainnet();
+        // Even with a persisted Settings primary, `--rpc-url` wins and gets no
+        // public fallbacks to leak reads or broadcasts to.
+        let (primary, fallbacks) = resolve_rpc_endpoints(
+            &net,
+            Some("https://rpc-pulsechain.g4mm4.io"),
+            Some("http://127.0.0.1:8545"),
+        );
+        assert_eq!(primary, "http://127.0.0.1:8545");
+        assert!(
+            fallbacks.is_empty(),
+            "override leaked fallbacks: {fallbacks:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_rpc_endpoints_typed_in_settings_primary_is_exclusive() {
+        let net = pulsechain_mainnet();
+        // A hand-entered node (not a known public endpoint) gets no public fallbacks.
+        let (primary, fallbacks) =
+            resolve_rpc_endpoints(&net, Some("https://my-private-node.example/rpc"), None);
+        assert_eq!(primary, "https://my-private-node.example/rpc");
+        assert!(
+            fallbacks.is_empty(),
+            "typed-in RPC leaked fallbacks: {fallbacks:?}"
+        );
     }
 
     #[test]

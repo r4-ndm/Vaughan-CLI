@@ -58,12 +58,21 @@ section() { printf '\n== %s\n' "$1"; }
 
 run_check() { # name, command...
     local name="$1"; shift
-    local out
+    local out log
     if out=$("$@" 2>&1); then
         pass "$name"
     else
         fail "$name"
+        # The full output goes to a file, and each failing test's own block
+        # (`---- name stdout ----` + its panic message) is printed: a bare tail
+        # can cut off the one line that explains a rare flake.
+        log=$(mktemp "${TMPDIR:-/tmp}/vaughan-audit.XXXXXX")
+        printf '%s\n' "$out" > "$log"
+        if [ "$(printf '%s\n' "$out" | wc -l)" -gt 25 ]; then
+            printf '%s\n' "$out" | grep -A12 '^---- .* stdout ----$' | head -80 | sed 's/^/        /'
+        fi
         printf '%s\n' "$out" | tail -25 | sed 's/^/        /'
+        note "full output: $log"
     fi
 }
 
@@ -91,7 +100,18 @@ if [ "$RUN_TESTS" -eq 1 ]; then
         anvil_version=$(anvil --version 2>/dev/null | head -1)
         case "$anvil_version" in
             *1\.2\.1*)
-                run_check "cargo test --workspace --locked" cargo test --workspace --locked --quiet
+                # Ambient signer env leaks into every test process (and the
+                # `vaughan` binaries tests spawn): STORE/MODE flip the fail-closed
+                # signer-store guard on for tempdir fixtures, SOCKET could point a
+                # test at a real running signer. Tests that need them set their own.
+                for v in VAUGHAN_SIGNER_STORE VAUGHAN_SIGNER_MODE VAUGHAN_SIGNER_SOCKET; do
+                    if [ -n "${!v+x}" ]; then
+                        note "unset $v for cargo test (was set in this shell)"
+                    fi
+                done
+                run_check "cargo test --workspace --locked" \
+                    env -u VAUGHAN_SIGNER_STORE -u VAUGHAN_SIGNER_MODE -u VAUGHAN_SIGNER_SOCKET \
+                    cargo test --workspace --locked --quiet
                 ;;
             *)
                 # Newer anvil replies to eth_sendTransaction before mining, which
