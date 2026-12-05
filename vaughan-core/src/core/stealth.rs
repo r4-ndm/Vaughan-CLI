@@ -11,12 +11,12 @@ use alloy::signers::Signer;
 use crate::chains::evm::adapter::EvmAdapter;
 use crate::chains::{ChainAdapter, ChainTransaction, Fee, FeeDetails, TxHash};
 use crate::core::transaction::TransactionService;
-use crate::core::wallet::WalletState;
+use crate::core::wallet::{NetworkRpcSnapshot, WalletState};
 use crate::error::WalletError;
 use crate::security::stealth::{
     announcement_topic0, check_stealth_address, compute_stealth_key, encode_announce_calldata,
     generate_stealth_address, native_announce_metadata, stealth_announcement_from_log,
-    stealth_signer, StealthAnnouncement, StealthMetaAddress, ERC5564_ANNOUNCER,
+    stealth_signer, StealthAnnouncement, StealthMetaAddress, StealthMetaKeys, ERC5564_ANNOUNCER,
 };
 
 /// First PulseChain testnet v4 block that contains the canonical announcer.
@@ -96,58 +96,30 @@ impl WalletState {
     /// Scan announcer logs for notes owned by this vault that can still be swept.
     ///
     /// Leftover gas dust after a sweep is omitted: a note must cover sweep gas.
+    /// Callers holding the wallet behind a mutex should take
+    /// [`Self::stealth_scan_context`] under the guard and scan after releasing it.
     pub async fn scan_stealth_notes(&self) -> Result<Vec<StealthNote>, WalletError> {
-        let keys = self.unlocked_accounts()?.stealth_keys()?;
-        let adapter = self.read_adapter().await?;
-        self.require_announcer_on(&adapter).await?;
-        let min_sweep = self.min_sweep_wei(&adapter).await?;
-        let latest = adapter
-            .with_provider(|provider| async move {
-                provider
-                    .get_block_number()
-                    .await
-                    .map_err(|e| WalletError::RpcError(e.to_string()))
-            })
-            .await?;
-        let from = announcer_from_block(self.networks().active().chain_id, latest);
-        let filter = Filter::new()
-            .address(ERC5564_ANNOUNCER)
-            .event_signature(announcement_topic0())
-            .from_block(from)
-            .to_block(latest);
-        let logs = adapter
-            .with_provider(|provider| {
-                let filter = filter.clone();
-                async move {
-                    provider
-                        .get_logs(&filter)
-                        .await
-                        .map_err(|e| WalletError::RpcError(e.to_string()))
-                }
-            })
-            .await?;
-        let spend_pk = keys.meta_address().spending_pubkey;
-        let mut notes = Vec::new();
-        for log in logs {
-            let Ok(announcement) = stealth_announcement_from_log(&log) else {
-                continue;
-            };
-            if !check_stealth_address(keys.viewing_key(), &spend_pk, &announcement)? {
-                continue;
-            }
-            let addr = announcement.stealth_address;
-            let balance = adapter.get_balance(&format!("{addr:#x}")).await?;
-            let raw = U256::from_str(&balance.raw).unwrap_or(U256::ZERO);
-            if raw <= min_sweep {
-                continue;
-            }
-            notes.push(StealthNote {
-                announcement,
-                balance_wei: raw,
-                balance_formatted: format!("{} {}", balance.formatted, balance.token.symbol),
-            });
-        }
-        Ok(notes)
+        self.stealth_scan_context()?.scan().await
+    }
+
+    /// Everything a stealth scan needs, detached from [`WalletState`] so no wallet
+    /// lock is held across its RPCs. Holds the vault's stealth keys (zeroized on drop).
+    pub fn stealth_scan_context(&self) -> Result<StealthScanContext, WalletError> {
+        let accounts = self.unlocked_accounts()?;
+        let keys = accounts.stealth_keys()?;
+        let owner = accounts.active_address().to_string();
+        let net = self.networks().active();
+        let (rpc_url, fallback_rpc_urls) = self.rpc_endpoints_for(net);
+        Ok(StealthScanContext {
+            keys,
+            owner,
+            rpc: NetworkRpcSnapshot {
+                rpc_url,
+                fallback_rpc_urls,
+                chain_id: net.chain_id,
+                network_name: net.name.clone(),
+            },
+        })
     }
 
     /// Sweep a scanned note back to the active public account.
@@ -206,41 +178,105 @@ impl WalletState {
         EvmAdapter::new(&primary, net.chain_id, &net.name, &fallbacks).await
     }
 
-    /// Conservative sweep cost (`gas_limit * max_fee`) used to hide leftover dust.
-    async fn min_sweep_wei(&self, adapter: &EvmAdapter) -> Result<U256, WalletError> {
-        let from = self.unlocked_accounts()?.active_address().to_string();
-        let dummy = TransactionService::new().build_native_transfer(
-            &from,
-            &from,
-            "1",
-            self.networks().active().chain_id,
-        )?;
-        let fee = adapter.estimate_fee(&dummy).await?;
-        stealth_gas_cost_wei(&fee)
-    }
-
     async fn require_announcer(&self) -> Result<(), WalletError> {
         let adapter = self.read_adapter().await?;
-        self.require_announcer_on(&adapter).await
+        require_announcer_on(&adapter).await
     }
+}
 
-    async fn require_announcer_on(&self, adapter: &EvmAdapter) -> Result<(), WalletError> {
-        let code = adapter
+/// Detached stealth-scan inputs from [`WalletState::stealth_scan_context`]: the
+/// vault's stealth keys, the active public address, and the active network's RPC.
+/// Deliberately not `Clone`/`Debug` — it carries the viewing and spending keys.
+pub struct StealthScanContext {
+    keys: StealthMetaKeys,
+    owner: String,
+    rpc: NetworkRpcSnapshot,
+}
+
+impl StealthScanContext {
+    /// See [`WalletState::scan_stealth_notes`].
+    pub async fn scan(&self) -> Result<Vec<StealthNote>, WalletError> {
+        let keys = &self.keys;
+        let adapter = self.rpc.adapter().await?;
+        require_announcer_on(&adapter).await?;
+        let min_sweep = min_sweep_wei(&adapter, &self.owner, self.rpc.chain_id).await?;
+        let latest = adapter
             .with_provider(|provider| async move {
                 provider
-                    .get_code_at(ERC5564_ANNOUNCER)
+                    .get_block_number()
                     .await
                     .map_err(|e| WalletError::RpcError(e.to_string()))
             })
             .await?;
-        if code.is_empty() {
-            return Err(WalletError::Other(
-                "stealth announcer is not deployed on this network (PulseChain testnet 943 for now)"
-                    .into(),
-            ));
+        let from = announcer_from_block(self.rpc.chain_id, latest);
+        let filter = Filter::new()
+            .address(ERC5564_ANNOUNCER)
+            .event_signature(announcement_topic0())
+            .from_block(from)
+            .to_block(latest);
+        let logs = adapter
+            .with_provider(|provider| {
+                let filter = filter.clone();
+                async move {
+                    provider
+                        .get_logs(&filter)
+                        .await
+                        .map_err(|e| WalletError::RpcError(e.to_string()))
+                }
+            })
+            .await?;
+        let spend_pk = keys.meta_address().spending_pubkey;
+        let mut notes = Vec::new();
+        for log in logs {
+            let Ok(announcement) = stealth_announcement_from_log(&log) else {
+                continue;
+            };
+            if !check_stealth_address(keys.viewing_key(), &spend_pk, &announcement)? {
+                continue;
+            }
+            let addr = announcement.stealth_address;
+            let balance = adapter.get_balance(&format!("{addr:#x}")).await?;
+            let raw = U256::from_str(&balance.raw).unwrap_or(U256::ZERO);
+            if raw <= min_sweep {
+                continue;
+            }
+            notes.push(StealthNote {
+                announcement,
+                balance_wei: raw,
+                balance_formatted: format!("{} {}", balance.formatted, balance.token.symbol),
+            });
         }
-        Ok(())
+        Ok(notes)
     }
+}
+
+/// Conservative sweep cost (`gas_limit * max_fee`) used to hide leftover dust.
+async fn min_sweep_wei(
+    adapter: &EvmAdapter,
+    from: &str,
+    chain_id: u64,
+) -> Result<U256, WalletError> {
+    let dummy = TransactionService::new().build_native_transfer(from, from, "1", chain_id)?;
+    let fee = adapter.estimate_fee(&dummy).await?;
+    stealth_gas_cost_wei(&fee)
+}
+
+async fn require_announcer_on(adapter: &EvmAdapter) -> Result<(), WalletError> {
+    let code = adapter
+        .with_provider(|provider| async move {
+            provider
+                .get_code_at(ERC5564_ANNOUNCER)
+                .await
+                .map_err(|e| WalletError::RpcError(e.to_string()))
+        })
+        .await?;
+    if code.is_empty() {
+        return Err(WalletError::Other(
+            "stealth announcer is not deployed on this network (PulseChain testnet 943 for now)"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn announcer_from_block(chain_id: u64, latest: u64) -> u64 {

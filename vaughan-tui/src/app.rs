@@ -3845,12 +3845,12 @@ impl App {
                     match result {
                         Ok(hash) => {
                             self.mcp.mark_proposal_decided(&proposal_id);
-                            let flash = {
-                                let wallet = self.wallet.lock().unwrap_or_else(|e| e.into_inner());
-                                self.handle.block_on(provider::lp_brew_mint_success_flash(
-                                    &wallet, &proposal, &hash,
-                                ))
-                            };
+                            let ctx = crate::ui_rpc::LpBrewReadCtx::capture(
+                                &self.wallet.lock().unwrap_or_else(|e| e.into_inner()),
+                            );
+                            let flash = ctx.and_then(|c| {
+                                self.handle.block_on(c.mint_success_flash(&proposal, &hash))
+                            });
                             if let Some((title, rows)) = flash {
                                 self.set_success_flash(title, rows);
                             } else {
@@ -4126,11 +4126,10 @@ impl App {
                     }
                     if send_ok {
                         if let Some(addr) = dex_swap_token {
+                            if let Err(e) =
+                                crate::ui_rpc::import_token(&self.wallet, &self.handle, &addr)
                             {
-                                let mut w = self.wallet.lock().unwrap_or_else(|e| e.into_inner());
-                                if let Err(e) = self.handle.block_on(w.import_custom_token(&addr)) {
-                                    tracing::warn!(error = %e, "import swap token-out failed");
-                                }
+                                tracing::warn!(error = %e, "import swap token-out failed");
                             }
                             self.chrome.pending_asset_address = Some(addr);
                         }
