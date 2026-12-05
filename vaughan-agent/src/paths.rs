@@ -407,18 +407,21 @@ mod tests {
     /// `scripts/audit.sh --with-tests` unsets these for its run.
     #[test]
     fn ambient_signer_env_is_unset() {
-        let set: Vec<&str> = [ENV_SIGNER_STORE, ENV_SIGNER_MODE]
-            .into_iter()
-            .filter(|v| std::env::var_os(v).is_some())
-            .collect();
-        assert!(
-            set.is_empty(),
-            "{} set in the shell running `cargo test`: signer mode is on for every \
-             test, so tempdir fixtures are refused (SignerStoreUnavailable). Run \
-             `env -u VAUGHAN_SIGNER_STORE -u VAUGHAN_SIGNER_MODE -u VAUGHAN_SIGNER_SOCKET \
-             cargo test --workspace` or `scripts/audit.sh --with-tests`.",
-            set.join(" and ")
-        );
+        // Fresh test thread: no thread-local override, so this is exactly the
+        // ambient-env verdict every fixture write will see.
+        if is_signer_mode_active() {
+            let set: Vec<String> = [ENV_SIGNER_STORE, ENV_SIGNER_MODE]
+                .into_iter()
+                .filter_map(|v| std::env::var(v).ok().map(|val| format!("{v}={val}")))
+                .collect();
+            panic!(
+                "{} in the shell running `cargo test` turns signer mode on for every \
+                 test, so tempdir fixtures are refused (SignerStoreUnavailable). Run \
+                 `env -u VAUGHAN_SIGNER_STORE -u VAUGHAN_SIGNER_MODE -u VAUGHAN_SIGNER_SOCKET \
+                 cargo test --workspace` or `scripts/audit.sh --with-tests`.",
+                set.join(" and ")
+            );
+        }
     }
 
     #[test]
