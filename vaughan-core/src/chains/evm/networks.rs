@@ -25,6 +25,12 @@ pub struct RpcEndpoint {
 /// for the rest of the session (a tx signed for an anvil fork of chain 369 reaching
 /// `rpc.pulsechain.com`; a private-relay send landing in the public mempool). An
 /// unreachable override must fail loudly instead.
+///
+/// The same holds for a Settings primary the user **typed in** (a URL that is not one of
+/// the network's known public endpoints): a hand-entered node is almost always a private
+/// node or a protected relay, so it gets no public fallbacks either. Picking one of the
+/// built-in public endpoints keeps the others as fallbacks — nothing private can leak
+/// between public nodes, and the user keeps the resilience.
 pub fn resolve_rpc_endpoints(
     net: &EvmNetworkConfig,
     persisted_primary: Option<&str>,
@@ -33,12 +39,18 @@ pub fn resolve_rpc_endpoints(
     if let Some(url) = session_override {
         return (url.to_string(), Vec::new());
     }
+    let known = net.known_rpc_endpoints();
+    if let Some(url) = persisted_primary {
+        if !known.iter().any(|e| e.url == url) {
+            return (url.to_string(), Vec::new());
+        }
+    }
     let primary = persisted_primary
         .map(str::to_string)
         .unwrap_or_else(|| net.rpc_url.clone());
 
     let mut fallbacks = Vec::new();
-    for endpoint in net.known_rpc_endpoints() {
+    for endpoint in known {
         if endpoint.url != primary && !fallbacks.contains(&endpoint.url) {
             fallbacks.push(endpoint.url);
         }
@@ -637,6 +649,19 @@ mod tests {
         assert!(
             fallbacks.is_empty(),
             "override leaked fallbacks: {fallbacks:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_rpc_endpoints_typed_in_settings_primary_is_exclusive() {
+        let net = pulsechain_mainnet();
+        // A hand-entered node (not a known public endpoint) gets no public fallbacks.
+        let (primary, fallbacks) =
+            resolve_rpc_endpoints(&net, Some("https://my-private-node.example/rpc"), None);
+        assert_eq!(primary, "https://my-private-node.example/rpc");
+        assert!(
+            fallbacks.is_empty(),
+            "typed-in RPC leaked fallbacks: {fallbacks:?}"
         );
     }
 

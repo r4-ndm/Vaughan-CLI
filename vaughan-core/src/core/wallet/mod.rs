@@ -2330,6 +2330,36 @@ mod tests {
         );
     }
 
+    /// A custom URL saved in Settings is exclusive too: when it is down, reads fail
+    /// instead of moving to public RPCs. A built-in pick keeps its public fallbacks.
+    #[tokio::test]
+    async fn unreachable_typed_in_settings_rpc_fails_instead_of_using_public_rpcs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = WalletState::load(dir.path().join("wallet.json")).unwrap();
+        w.create(&password(), mnemonic()).unwrap();
+        w.set_active_network("pulsechain").unwrap();
+        w.set_network_rpc_primary("pulsechain", Some("http://127.0.0.1:1"))
+            .unwrap();
+
+        let (primary, fallbacks) = w.rpc_endpoints_for(w.networks().active());
+        assert_eq!(primary, "http://127.0.0.1:1");
+        assert!(
+            fallbacks.is_empty(),
+            "typed-in RPC leaked fallbacks: {fallbacks:?}"
+        );
+        let res = w.balance().await;
+        assert!(
+            res.is_err(),
+            "a dead typed-in RPC must fail, but a public endpoint answered: {res:?}"
+        );
+
+        // Picking a built-in public node keeps the other public nodes as fallbacks.
+        w.set_network_rpc_primary("pulsechain", Some("https://rpc-pulsechain.g4mm4.io"))
+            .unwrap();
+        let (_, fallbacks) = w.rpc_endpoints_for(w.networks().active());
+        assert!(!fallbacks.is_empty());
+    }
+
     #[test]
     fn load_uninitialized_when_no_file() {
         let w = WalletState::load(tmp_path()).unwrap();
