@@ -58,12 +58,21 @@ section() { printf '\n== %s\n' "$1"; }
 
 run_check() { # name, command...
     local name="$1"; shift
-    local out
+    local out log
     if out=$("$@" 2>&1); then
         pass "$name"
     else
         fail "$name"
+        # The full output goes to a file, and each failing test's own block
+        # (`---- name stdout ----` + its panic message) is printed: a bare tail
+        # can cut off the one line that explains a rare flake.
+        log=$(mktemp "${TMPDIR:-/tmp}/vaughan-audit.XXXXXX")
+        printf '%s\n' "$out" > "$log"
+        if [ "$(printf '%s\n' "$out" | wc -l)" -gt 25 ]; then
+            printf '%s\n' "$out" | grep -A12 '^---- .* stdout ----$' | head -80 | sed 's/^/        /'
+        fi
         printf '%s\n' "$out" | tail -25 | sed 's/^/        /'
+        note "full output: $log"
     fi
 }
 
