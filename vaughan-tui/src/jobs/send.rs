@@ -215,8 +215,15 @@ pub(crate) fn send_stealth(
             "intent_untyped: stealth send requires human approval via an adviser profile (not available on sentient)".into(),
         )))
     } else {
-        let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
-        UiJobResult::SendStealth(handle.block_on(w.send_stealth(&announcement, &value_wei)))
+        // Build + capture the signer under the lock; sign and send after releasing it.
+        let plan = wallet
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stealth_send_plan(&announcement, &value_wei);
+        UiJobResult::SendStealth(match plan {
+            Ok(plan) => handle.block_on(plan.execute()),
+            Err(e) => Err(e),
+        })
     }
 }
 

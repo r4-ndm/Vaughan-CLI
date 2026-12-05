@@ -177,7 +177,9 @@ pub use signer_client::{
     DEFAULT_SIGNER_SOCKET, ENV_SIGNER_SOCKET,
 };
 pub use signer_intent::{BatchTransferLeg, SignerIntent, SwapFamily};
-pub use stealth::{looks_like_stealth_uri, StealthNote, StealthScanContext, StealthSendResult};
+pub use stealth::{
+    looks_like_stealth_uri, StealthNote, StealthScanContext, StealthSendPlan, StealthSendResult,
+};
 pub use token_launch::{
     build_erc20_deploy_evm, encode_erc20_deploy_calldata, parse_token_supply_human,
     token_launch_allowed, validate_token_name, validate_token_symbol, TokenLaunchOutcome,
@@ -197,7 +199,7 @@ pub use v2_lp::{
 };
 pub use wallet::{
     ChromeRpcSnapshot, DetachedMessageSigner, DetachedSignContext, NetworkRpcSnapshot,
-    UnlockPayload, WalletState,
+    ReplacementPlan, UnlockPayload, WalletState,
 };
 pub use wiz4rd::{
     deployment_for_chain, position_manager as wiz4rd_position_manager,
