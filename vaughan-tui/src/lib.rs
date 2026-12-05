@@ -19,6 +19,7 @@ pub mod killswitch;
 pub mod mcp;
 pub mod provider;
 pub mod sentient_mcp;
+pub mod ui_rpc;
 pub mod views;
 
 use std::io;

@@ -9,11 +9,9 @@
 //! Lock discipline: most functions here lock the wallet only long enough to
 //! read a snapshot/endpoint and drop it before the RPC await, matching the rule
 //! `spawn_job` states ("never hold the wallet mutex across RPC / signing
-//! awaits"). Three do **not** — [`refresh_activity`], [`refresh_allowances`]
-//! and [`replace_broadcast`] hold the guard across `block_on`, carried over
-//! unchanged from `spawn_job`. Any other wallet access blocks for the duration
-//! of those calls; tracked in `TASKS.md` rather than changed here, because
-//! re-scoping them is a behaviour change, not a move.
+//! awaits"). One does **not** — [`replace_broadcast`] holds the guard across
+//! `block_on`, carried over unchanged from `spawn_job`; it is a money path, so
+//! re-scoping it is reviewed separately (tracked in `TASKS.md`).
 
 use std::sync::{Arc, Mutex};
 
@@ -104,13 +102,27 @@ pub(crate) fn refresh_activity(
     handle: &Handle,
     limit: u32,
 ) -> UiJobResult {
-    let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
-    UiJobResult::Activity(handle.block_on(w.activity(limit)))
+    // Snapshot under the lock, then release it before the RPC.
+    let ctx = wallet
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .account_read_context();
+    UiJobResult::Activity(match ctx {
+        Ok((snap, _)) => handle.block_on(snap.activity(limit)),
+        Err(e) => Err(e),
+    })
 }
 
 pub(crate) fn refresh_allowances(wallet: &Arc<Mutex<WalletState>>, handle: &Handle) -> UiJobResult {
-    let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
-    UiJobResult::Allowances(handle.block_on(w.list_allowances()))
+    // Snapshot under the lock, then release it before the RPCs.
+    let ctx = wallet
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .account_read_context();
+    UiJobResult::Allowances(match ctx {
+        Ok((snap, extras)) => handle.block_on(snap.list_allowances(&extras)),
+        Err(e) => Err(e),
+    })
 }
 
 pub(crate) fn refresh_hex_stakes(

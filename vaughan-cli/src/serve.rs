@@ -239,12 +239,14 @@ impl McpHostBackend for ServeMcpBackend {
     }
 
     async fn stealth_scan(&self) -> Result<Value, String> {
-        let notes = tokio::task::block_in_place(|| {
-            let w = self.wallet.lock().map_err(|_| "wallet lock poisoned")?;
-            self.handle
-                .block_on(w.scan_stealth_notes())
-                .map_err(|e| e.to_string())
-        })?;
+        // Take the detached scan context under the lock; scan with it released.
+        let ctx = self
+            .wallet
+            .lock()
+            .map_err(|_| "wallet lock poisoned")?
+            .stealth_scan_context()
+            .map_err(|e| e.to_string())?;
+        let notes = ctx.scan().await.map_err(|e| e.to_string())?;
         let rows: Vec<_> = notes
             .iter()
             .map(|n| {

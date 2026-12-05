@@ -16,6 +16,7 @@
 //! drop; this type deliberately implements no `Debug`/`Display`.
 
 mod fee;
+mod reads;
 
 use std::path::{Path, PathBuf};
 
@@ -105,7 +106,8 @@ impl NetworkRpcSnapshot {
 impl ChromeRpcSnapshot {
     const CHROME_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 
-    async fn adapter(&self) -> Result<EvmAdapter, WalletError> {
+    /// Adapter for this snapshot's network, built without touching [`WalletState`].
+    pub async fn adapter(&self) -> Result<EvmAdapter, WalletError> {
         EvmAdapter::new(
             &self.rpc_url,
             self.chain_id,
@@ -1501,15 +1503,20 @@ impl WalletState {
         if !self.is_unlocked() {
             return Err(WalletError::WalletLocked);
         }
+        Ok(self.rpc_snapshot(address))
+    }
+
+    /// Snapshot for `address` on the active network, without the unlock check.
+    fn rpc_snapshot(&self, address: &str) -> ChromeRpcSnapshot {
         let net = self.networks().active();
         let (rpc_url, fallback_rpc_urls) = self.rpc_endpoints_for(net);
-        Ok(ChromeRpcSnapshot {
+        ChromeRpcSnapshot {
             rpc_url,
             fallback_rpc_urls,
             chain_id: net.chain_id,
             network_name: net.name.clone(),
             address: address.to_string(),
-        })
+        }
     }
 
     /// Custom-token addresses for the active chain (F2 extras, including zero balances).
@@ -1547,69 +1554,30 @@ impl WalletState {
         adapter.get_assets(address, &extras).await
     }
 
+    /// Detached read context for the active account: RPC + address, plus the custom
+    /// token addresses for the active chain. Lets a background job release the wallet
+    /// mutex before any RPC. Errors as the methods it replaces: `NotInitialized`, then
+    /// `WalletLocked`.
+    pub fn account_read_context(&self) -> Result<(ChromeRpcSnapshot, Vec<String>), WalletError> {
+        let (_, address) = self.active_context()?;
+        let snap = self.chrome_rpc_snapshot_for(address)?;
+        let extras = self
+            .custom_tokens_for_active_chain()
+            .into_iter()
+            .map(|t| t.address)
+            .collect();
+        Ok((snap, extras))
+    }
+
     /// Recent ERC-20 Transfer activity for the active account (newest first).
     pub async fn activity(&self, limit: u32) -> Result<Vec<crate::chains::TxRecord>, WalletError> {
-        let (net, address) = self.active_context()?;
-        let adapter = self.adapter_for(net).await?;
-        adapter.get_transaction_history(address, limit).await
+        self.account_read_context()?.0.activity(limit).await
     }
 
     /// Non-zero allowances of held ERC-20s against known Ag / Dex / Bridge spenders.
     pub async fn list_allowances(&self) -> Result<Vec<crate::chains::AllowanceEntry>, WalletError> {
-        use crate::core::aggregator::OFFICIAL_AGG_ROUTERS;
-        use crate::core::bridge::OFFICIAL_ROUTERS;
-        use crate::core::dex_routers_labeled;
-        use alloy::primitives::{Address, U256};
-        use std::str::FromStr;
-
-        let (net, address) = self.active_context()?;
-        let owner = Address::from_str(address)
-            .map_err(|_| WalletError::InvalidTransaction(format!("active address: {address}")))?;
-        let assets = self.assets().await?;
-        let adapter = self.adapter_for(net).await?;
-
-        let mut spenders: Vec<(Address, &'static str)> = dex_routers_labeled(net.chain_id);
-        for s in OFFICIAL_AGG_ROUTERS {
-            if let Ok(a) = Address::from_str(s) {
-                spenders.push((a, "Ag"));
-            }
-        }
-        if net.chain_id == 369 || net.chain_id == 943 {
-            for s in OFFICIAL_ROUTERS {
-                if let Ok(a) = Address::from_str(s) {
-                    spenders.push((a, "Bridge"));
-                }
-            }
-        }
-        // Dedup spenders
-        spenders.sort_by_key(|(a, _)| *a);
-        spenders.dedup_by_key(|(a, _)| *a);
-
-        let mut out = Vec::new();
-        for bal in &assets {
-            let Some(ref ca) = bal.token.contract_address else {
-                continue;
-            };
-            let Ok(token) = Address::from_str(ca) else {
-                continue;
-            };
-            for (spender, label) in &spenders {
-                match adapter.get_erc20_allowance(token, owner, *spender).await {
-                    Ok(amount) if amount > U256::ZERO => {
-                        out.push(crate::chains::AllowanceEntry {
-                            token: format!("{token:#x}"),
-                            token_symbol: bal.token.symbol.clone(),
-                            token_decimals: bal.token.decimals,
-                            spender: format!("{spender:#x}"),
-                            spender_label: (*label).to_string(),
-                            amount: amount.to_string(),
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(out)
+        let (snap, extras) = self.account_read_context()?;
+        snap.list_allowances(&extras).await
     }
 
     /// Balance of a single ERC-20 (`token_address`) for the active account.
@@ -1631,31 +1599,25 @@ impl WalletState {
     }
 
     /// Import an ERC-20 by contract address (reads on-chain metadata, persists).
+    ///
+    /// Callers holding the wallet behind a mutex should not await this under the
+    /// guard: use [`ChromeRpcSnapshot::fetch_custom_token`] after releasing it, then
+    /// [`Self::add_custom_token`] — the two halves this is made of.
     pub async fn import_custom_token(
         &mut self,
         token_address: &str,
     ) -> Result<CustomToken, WalletError> {
-        let (net, _) = self.active_context()?;
-        let adapter = self.adapter_for(net).await?;
-        // Validate address + that the contract responds to balanceOf/metadata.
-        let _ = adapter
-            .get_token_balance(token_address, self.active_address()?)
+        let (_, address) = self.active_context()?;
+        let token = self
+            .rpc_snapshot(address)
+            .fetch_custom_token(token_address)
             .await?;
-        let (symbol, name, decimals) = adapter.get_token_metadata(token_address).await?;
-        let token = CustomToken {
-            chain_id: net.chain_id,
-            address: {
-                // Checksum via alloy parse round-trip.
-                use alloy::primitives::Address;
-                use std::str::FromStr;
-                Address::from_str(token_address.trim())
-                    .map(|a| format!("{a:#x}"))
-                    .map_err(|_| WalletError::InvalidTransaction("invalid token address".into()))?
-            },
-            symbol,
-            name,
-            decimals,
-        };
+        self.add_custom_token(token)
+    }
+
+    /// Persist a token resolved by [`ChromeRpcSnapshot::fetch_custom_token`]
+    /// (no-op if already stored for that chain). No network I/O.
+    pub fn add_custom_token(&mut self, token: CustomToken) -> Result<CustomToken, WalletError> {
         let persisted = self.persisted.as_mut().ok_or(WalletError::NotInitialized)?;
         if persisted
             .custom_tokens

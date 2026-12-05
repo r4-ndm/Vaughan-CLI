@@ -787,9 +787,12 @@ fn mcp_proposal_verify_table(
     // LP Brew steps get the full Brew-aware table when possible.
     if let ProposalType::LpDeployStep { job_id, step_label } = &proposal.proposal_type {
         if let Some(profile_dir) = wallet.path().parent() {
-            let (token0_label, token1_label) = handle
-                .block_on(lp_brew_token_labels(wallet, profile_dir, job_id))
-                .unwrap_or_else(|_| ("token0".into(), "token1".into()));
+            let labels = match crate::ui_rpc::LpBrewReadCtx::capture(wallet) {
+                Some(ctx) => handle.block_on(ctx.token_labels(job_id)).ok(),
+                None => None,
+            };
+            let (token0_label, token1_label) =
+                labels.unwrap_or_else(|| ("token0".into(), "token1".into()));
             if let Ok(rows) = vaughan_core::core::lp_deploy_step_verify_rows(
                 profile_dir,
                 proposal,
@@ -874,77 +877,6 @@ fn railgun_shield_recipient(
     _data: &[u8],
 ) -> Option<(String, Option<String>)> {
     None
-}
-
-async fn lp_brew_token_labels(
-    wallet: &WalletState,
-    profile_dir: &std::path::Path,
-    job_id: &str,
-) -> Result<(String, String), vaughan_core::error::WalletError> {
-    use vaughan_core::core::lp_deploy_job_load;
-
-    let job = lp_deploy_job_load(profile_dir, job_id)?;
-    let t0: alloy::primitives::Address = job
-        .params
-        .token0
-        .parse()
-        .map_err(|_| vaughan_core::error::WalletError::InvalidTransaction("token0".into()))?;
-    let t1: alloy::primitives::Address = job
-        .params
-        .token1
-        .parse()
-        .map_err(|_| vaughan_core::error::WalletError::InvalidTransaction("token1".into()))?;
-    let assets = wallet.assets().await?;
-    let custom = wallet.custom_tokens_for_active_chain();
-    let chain_id = wallet.networks().active().chain_id;
-    let label = |addr: alloy::primitives::Address| {
-        crate::views::lp::helpers::symbol_for_token_address(chain_id, addr, &assets, &custom)
-    };
-    Ok((label(t0), label(t1)))
-}
-
-/// Build a verification-style table for the post-mint success flash.
-pub async fn lp_brew_mint_success_flash(
-    wallet: &WalletState,
-    proposal: &TxProposal,
-    tx_hash: &str,
-) -> Option<(String, Vec<(String, String)>)> {
-    use vaughan_core::core::lp_deploy_job_load;
-    use vaughan_core::core::{lp_deploy_mint_success_rows, npm_mint_token_id_for_tx, VerifyRow};
-
-    let ProposalType::LpDeployStep { job_id, step_label } = &proposal.proposal_type else {
-        return None;
-    };
-    if step_label != "add liquidity" {
-        return None;
-    }
-    let profile_dir = wallet.path().parent()?;
-    let (token0_label, token1_label) = lp_brew_token_labels(wallet, profile_dir, job_id)
-        .await
-        .ok()?;
-    let job = lp_deploy_job_load(profile_dir, job_id).ok()?;
-    let params = vaughan_core::core::V3LpDeployParams::try_from(&job.params).ok()?;
-    let token_id = if let Ok(adapter) = wallet.active_adapter().await {
-        npm_mint_token_id_for_tx(&adapter, params.venue, params.chain_id, tx_hash)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    let rows: Vec<(String, String)> = lp_deploy_mint_success_rows(
-        profile_dir,
-        job_id,
-        &token0_label,
-        &token1_label,
-        tx_hash,
-        token_id,
-    )
-    .ok()?
-    .into_iter()
-    .map(|VerifyRow { label, value }| (label, value))
-    .collect();
-    Some(("LP Brew complete ✓".into(), rows))
 }
 
 /// Gas limit line for MCP cards. LP Brew steps always re-estimate on-chain gas
