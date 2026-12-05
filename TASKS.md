@@ -774,7 +774,9 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       It was prose, and nothing noticed that it was being broken. `scripts/lock_discipline.py`
       now detects both shapes (`A` = guard held across `block_on`, invisible to clippy;
       `B` = lock taken inside an `async` block that awaits, which is what
-      `clippy::await_holding_lock` sees), freezes the existing sites in
+      `clippy::await_holding_lock` sees; plus `C` = a *temporary* guard whose statement,
+      incl. a whole `match`/`if let`, reaches `block_on`, added 2026-12-05 with built-in
+      self-test fixtures that run on every invocation), freezes the existing sites in
       `scripts/lock-budget.txt`, and fails on any new one. Wired into `scripts/audit.sh`
       beside the size-budget ratchet. Negative-tested: injecting a held-lock site makes it
       exit 1.
