@@ -43,7 +43,7 @@ enum Stage {
     Form,
     /// Ledger USB / Linux udev help (no secrets).
     HardwareHelp,
-    /// Pick primary RPC for the highlighted network (built-in fallbacks stay active).
+    /// Pick primary RPC (built-in pick: public fallbacks; typed-in URL: none, stays private).
     RpcPick,
     /// F3 wallets — remove hardware watches / imported keys (not HD).
     Accounts,
@@ -375,7 +375,7 @@ impl SettingsView {
                             Line::from(format!("Network: {net_name}")),
                             Line::from("Enter https URL · Enter save · Esc cancel"),
                             Line::from(
-                                "Other known nodes still used as fallbacks if this one fails.",
+                                "Only this node is used (no public fallback), so it stays private.",
                             ),
                         ])
                         .wrap(Wrap { trim: false }),
@@ -728,7 +728,7 @@ impl SettingsView {
                     match wallet.set_network_rpc_primary(&self.rpc_network_id, Some(url)) {
                         Ok(()) => {
                             self.status =
-                                format!("RPC set to {url} (fallbacks remain if this node fails).");
+                                format!("RPC set to {url} (only this node; no public fallback).");
                             self.stage = Stage::List;
                         }
                         Err(e) => self.status = e.user_message(),
