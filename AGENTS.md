@@ -19,7 +19,7 @@ scripts/install-vaughan.sh                  # install release build WITH railgun
 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                      # needs anvil (Foundry v1.2.1) on PATH
+cargo test --workspace                      # needs anvil (Foundry v1.2.1) on PATH; VAUGHAN_SIGNER_* unset
 scripts/railgun-parity.sh                   # upstream RAILGUN parity (opt-in stack)
 
 scripts/audit.sh                            # mechanical audit gate

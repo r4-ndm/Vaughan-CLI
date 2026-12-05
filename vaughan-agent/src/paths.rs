@@ -398,6 +398,32 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Canary: names the cause when a developer's shell exports signer env.
+    ///
+    /// `VAUGHAN_SIGNER_STORE` / `VAUGHAN_SIGNER_MODE` turn signer mode on for the
+    /// whole test process, so the fail-closed store guard refuses every tempdir
+    /// fixture and ~130 tests across the workspace fail with
+    /// `SignerStoreUnavailable`. This test fails first with the actual reason.
+    /// `scripts/audit.sh --with-tests` unsets these for its run.
+    #[test]
+    fn ambient_signer_env_is_unset() {
+        // Fresh test thread: no thread-local override, so this is exactly the
+        // ambient-env verdict every fixture write will see.
+        if is_signer_mode_active() {
+            let set: Vec<String> = [ENV_SIGNER_STORE, ENV_SIGNER_MODE]
+                .into_iter()
+                .filter_map(|v| std::env::var(v).ok().map(|val| format!("{v}={val}")))
+                .collect();
+            panic!(
+                "{} in the shell running `cargo test` turns signer mode on for every \
+                 test, so tempdir fixtures are refused (SignerStoreUnavailable). Run \
+                 `env -u VAUGHAN_SIGNER_STORE -u VAUGHAN_SIGNER_MODE -u VAUGHAN_SIGNER_SOCKET \
+                 cargo test --workspace` or `scripts/audit.sh --with-tests`.",
+                set.join(" and ")
+            );
+        }
+    }
+
     #[test]
     fn test_open_missing_dir_fails_closed() {
         let dir = tempdir().unwrap();
