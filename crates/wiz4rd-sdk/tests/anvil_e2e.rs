@@ -16,7 +16,7 @@
 //! Run with `cargo test -p wiz4rd-sdk --test anvil_e2e -- --ignored --nocapture`.
 //! Requires the `anvil` binary (foundry) and network access to a BSC RPC.
 
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloy::network::EthereumWallet;
@@ -45,9 +45,8 @@ const FORK_RPC: &str = "https://bsc-dataseed.binance.org";
 /// anvil's first dev account: pre-funded on forks, deterministic key.
 const ANVIL_KEY: &str = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
-/// Tests in one binary run concurrently in the same process, so a port derived
-/// from the pid alone would collide — add a per-spawn counter.
-static PORT_COUNTER: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+#[path = "../../../test-support/anvil.rs"]
+mod anvil_support;
 
 struct Anvil {
     child: Child,
@@ -62,22 +61,11 @@ impl Drop for Anvil {
 }
 
 fn spawn_anvil() -> Anvil {
-    let port = 18546
-        + (std::process::id() % 137) as u16
-        + PORT_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) * 2;
+    let mut cmd = Command::new("anvil");
+    cmd.args(["--fork-url", FORK_RPC]);
+    let (child, port) = anvil_support::spawn_on_free_port(cmd, Duration::from_secs(60))
+        .expect("start forked anvil");
     let url = format!("http://127.0.0.1:{port}");
-    let child = Command::new("anvil")
-        .args([
-            "--fork-url",
-            FORK_RPC,
-            "--port",
-            &port.to_string(),
-            "--silent",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("failed to spawn anvil — install foundry (https://book.getfoundry.sh)");
     Anvil { child, url }
 }
 

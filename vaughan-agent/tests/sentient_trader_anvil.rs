@@ -9,20 +9,20 @@ use std::time::Duration;
 
 use vaughan_agent::sentient::{CircuitBreakerConfig, SentientTrader};
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct AnvilGuard {
     child: Child,
     rpc_url: String,
 }
 
 impl AnvilGuard {
-    fn spawn(port: u16) -> Self {
-        let child = Command::new("anvil")
-            .args(["-p", &port.to_string(), "--silent"])
-            .spawn()
-            .expect("Failed to start Anvil.");
-
-        std::thread::sleep(Duration::from_millis(400));
-        let rpc_url = format!("http://127.0.0.1:{}", port);
+    fn spawn() -> Self {
+        let (child, port) =
+            anvil_support::spawn_on_free_port(Command::new("anvil"), Duration::from_secs(10))
+                .expect("start anvil");
+        let rpc_url = format!("http://127.0.0.1:{port}");
         Self { child, rpc_url }
     }
 }
@@ -69,7 +69,7 @@ const ONE_ETH: u64 = 1_000_000_000_000_000_000;
 
 #[tokio::test]
 async fn test_sentient_trader_autonomous_execution_with_anvil() {
-    let anvil = AnvilGuard::spawn(8557);
+    let anvil = AnvilGuard::spawn();
     plant_stub_contract(&anvil.rpc_url, TARGET).await;
     let dir = tempfile::tempdir().unwrap();
     let trader = trader_for(anvil.rpc_url.clone()).with_profile_dir(dir.path());
@@ -95,7 +95,7 @@ async fn test_sentient_trader_autonomous_execution_with_anvil() {
 
 #[tokio::test]
 async fn test_sentient_trader_dry_run_skips_broadcast() {
-    let anvil = AnvilGuard::spawn(8558);
+    let anvil = AnvilGuard::spawn();
     plant_stub_contract(&anvil.rpc_url, TARGET).await;
     let trader = trader_for(anvil.rpc_url.clone()).with_dry_run(true);
     assert!(trader.is_dry_run());
@@ -122,7 +122,7 @@ async fn test_sentient_trader_dry_run_skips_broadcast() {
 
 #[tokio::test]
 async fn test_sentient_trader_refuses_codeless_router() {
-    let anvil = AnvilGuard::spawn(8562);
+    let anvil = AnvilGuard::spawn();
     let trader = trader_for(anvil.rpc_url.clone());
 
     let err = trader
@@ -204,21 +204,11 @@ async fn plant_contract_code(rpc_url: &str, at: Address, code: &[u8]) {
 
 #[tokio::test]
 async fn test_dca_slice_fire_reserves_ledger() {
-    let port = 8563;
-    let child = Command::new("anvil")
-        .args([
-            "-p",
-            &port.to_string(),
-            "--chain-id",
-            "369",
-            "--block-base-fee-per-gas",
-            "0",
-            "--silent",
-        ])
-        .spawn()
-        .expect("Failed to start Anvil.");
-    std::thread::sleep(Duration::from_millis(400));
-    let rpc_url = format!("http://127.0.0.1:{}", port);
+    let mut cmd = Command::new("anvil");
+    cmd.args(["--chain-id", "369", "--block-base-fee-per-gas", "0"]);
+    let (child, port) =
+        anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
+    let rpc_url = format!("http://127.0.0.1:{port}");
     let _guard = AnvilGuard {
         child,
         rpc_url: rpc_url.clone(),
@@ -301,7 +291,7 @@ async fn test_dca_slice_fire_reserves_ledger() {
 
 #[tokio::test]
 async fn test_trader_refuses_with_no_profile_dir() {
-    let anvil = AnvilGuard::spawn(8564);
+    let anvil = AnvilGuard::spawn();
     plant_stub_contract(&anvil.rpc_url, TARGET).await;
     let trader = trader_for(anvil.rpc_url.clone());
     assert!(trader.profile_dir().is_none());
@@ -329,7 +319,7 @@ async fn test_trader_refuses_with_no_profile_dir() {
 
 #[tokio::test]
 async fn test_trader_refuses_on_unreadable_policy() {
-    let anvil = AnvilGuard::spawn(8565);
+    let anvil = AnvilGuard::spawn();
     plant_stub_contract(&anvil.rpc_url, TARGET).await;
     let dir = tempfile::tempdir().unwrap();
     let policy_path = dir.path().join("sentient-policy.toml");
@@ -365,7 +355,7 @@ async fn test_trader_refuses_on_unreadable_policy() {
 
 #[tokio::test]
 async fn test_token_in_swap_reserves_under_token_key_not_router() {
-    let anvil = AnvilGuard::spawn(8566);
+    let anvil = AnvilGuard::spawn();
     plant_stub_contract(&anvil.rpc_url, TARGET).await;
     let dir = tempfile::tempdir().unwrap();
 
@@ -411,7 +401,7 @@ async fn test_token_in_swap_reserves_under_token_key_not_router() {
 
 #[tokio::test]
 async fn test_trader_second_swap_with_same_key_does_not_broadcast() {
-    let anvil = AnvilGuard::spawn(8567);
+    let anvil = AnvilGuard::spawn();
     plant_stub_contract(&anvil.rpc_url, TARGET).await;
     let dir = tempfile::tempdir().unwrap();
     let trader = trader_for(anvil.rpc_url.clone()).with_profile_dir(dir.path());

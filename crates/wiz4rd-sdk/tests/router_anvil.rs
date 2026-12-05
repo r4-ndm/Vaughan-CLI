@@ -7,8 +7,7 @@ use alloy::providers::Provider;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol_types::SolCall;
 use serde_json::json;
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -17,6 +16,9 @@ use wiz4rd_sdk::pool::PoolInfo;
 use wiz4rd_sdk::pool_address::PoolKey;
 use wiz4rd_sdk::tx::swap::build_swap_exact_in;
 
+#[path = "../../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct Anvil {
     child: Child,
     port: u16,
@@ -24,23 +26,10 @@ struct Anvil {
 
 impl Anvil {
     fn start() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let child = Command::new("anvil")
-            .args([
-                "--port",
-                &port.to_string(),
-                "--chain-id",
-                "31337",
-                "--silent",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "31337"]);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self { child, port };
 
         let deadline = Instant::now() + Duration::from_secs(10);

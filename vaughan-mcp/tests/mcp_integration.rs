@@ -8,22 +8,21 @@ use tempfile::TempDir;
 use vaughan_agent::tools::{default_assist_registry, ToolContext};
 use vaughan_core::core::proposal::{ProposalQueue, TxProposal};
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct AnvilGuard {
     child: Child,
     rpc_url: String,
 }
 
 impl AnvilGuard {
-    fn spawn(port: u16) -> Self {
-        let child = Command::new("anvil")
-            .args(["-p", &port.to_string(), "--silent"])
-            .spawn()
-            .expect("anvil required for MCP integration tests");
-        std::thread::sleep(Duration::from_millis(400));
-        Self {
-            child,
-            rpc_url: format!("http://127.0.0.1:{port}"),
-        }
+    fn spawn() -> Self {
+        let (child, port) =
+            anvil_support::spawn_on_free_port(Command::new("anvil"), Duration::from_secs(10))
+                .expect("start anvil");
+        let rpc_url = format!("http://127.0.0.1:{port}");
+        Self { child, rpc_url }
     }
 }
 
@@ -35,7 +34,7 @@ impl Drop for AnvilGuard {
 
 #[tokio::test]
 async fn mcp_propose_transfer_queues_and_roundtrips() {
-    let anvil = AnvilGuard::spawn(8760);
+    let anvil = AnvilGuard::spawn();
     let dir = TempDir::new().unwrap();
     let secret = b"test-session-token-bytes!!";
 

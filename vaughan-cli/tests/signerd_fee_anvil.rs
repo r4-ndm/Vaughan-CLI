@@ -6,8 +6,7 @@
 //! compares `eth_getTransactionByHash` against the quoted `gas` / `maxFeePerGas`.
 //! Requires `anvil` on PATH (chain id 943 matches the built-in testnet).
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,6 +24,9 @@ const PASSWORD: &str = "BombProof123!";
 /// Anvil default account #0, which the restored vault derives at the same HD path.
 const ACCOUNT_0: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct Anvil {
     child: Child,
     url: String,
@@ -39,17 +41,10 @@ impl Drop for Anvil {
 
 impl Anvil {
     fn start() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let child = Command::new("anvil")
-            .args(["--port", &port.to_string(), "--chain-id", "943", "--silent"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "943"]);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self {
             child,
             url: format!("http://127.0.0.1:{port}"),
