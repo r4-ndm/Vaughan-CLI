@@ -699,7 +699,7 @@ mod lp_view {
 
     #[test]
     fn pulsechain_explorer_is_codex_scan_and_allowlisted() {
-        use super::super::helpers::{explorer_display_name, is_catalog_explorer_host};
+        use super::super::explorer::{explorer_display_name, is_catalog_explorer_host};
         use alloy::primitives::Address;
         use vaughan_core::chains::evm::networks::explorer_address_url;
         let url = explorer_address_url(369, Address::ZERO).unwrap();

@@ -972,9 +972,9 @@ impl LpView {
             self.status = "No block explorer configured for this network".into();
             return KeyOutcome::Consumed;
         };
-        match super::helpers::open_explorer_url(&url) {
+        match super::explorer::open_explorer_url(&url) {
             Ok(()) => {
-                let name = super::helpers::explorer_display_name(self.chain_id);
+                let name = super::explorer::explorer_display_name(self.chain_id);
                 KeyOutcome::Flash(format!("Opened {name}"))
             }
             Err(e) => {
