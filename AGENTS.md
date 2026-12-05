@@ -46,6 +46,10 @@ opinion.
 | `vaughan-mcp` / `vaughan-provider` | agent surface and local EIP-1193 RPC |
 | `crates/wiz4rd-math`, `crates/wiz4rd-sdk` | Uniswap V3 tick/swap math, pool/swap/LP tx builders |
 
+Integration tests start anvil only through `test-support/anvil.rs` (std-only, pulled in
+with `#[path]`, not a crate): `--port 0` lets anvil bind a free port itself. Picking a
+port first, or hardcoding one, races parallel tests and other processes.
+
 ## Rules (single source of truth)
 
 `CLAUDE.md` expands these for Claude Code sessions; this list is canonical. If the two

@@ -20,8 +20,7 @@
 //! Requires the `anvil` binary (foundry) and network access to
 //! rpc.pulsechain.com.
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::Duration;
 
 use alloy::network::EthereumWallet;
@@ -37,6 +36,9 @@ use vaughan_core::chains::evm::EvmAdapter;
 const ANVIL_KEY: &str = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 const FORK_RPC: &str = "https://rpc.pulsechain.com";
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct Anvil {
     child: Child,
     url: String,
@@ -50,24 +52,11 @@ impl Drop for Anvil {
 }
 
 fn spawn_anvil() -> Anvil {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let mut cmd = Command::new("anvil");
+    cmd.args(["--fork-url", FORK_RPC]);
+    let (child, port) = anvil_support::spawn_on_free_port(cmd, Duration::from_secs(60))
+        .expect("start forked anvil");
     let url = format!("http://127.0.0.1:{port}");
-    let child = Command::new("anvil")
-        .args([
-            "--fork-url",
-            FORK_RPC,
-            "--port",
-            &port.to_string(),
-            "--silent",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("failed to spawn anvil — install foundry (https://book.getfoundry.sh)");
     Anvil { child, url }
 }
 

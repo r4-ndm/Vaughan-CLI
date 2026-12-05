@@ -11,9 +11,8 @@
 pub mod lp_anvil_fixtures;
 pub mod mock_evm;
 
-use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use ratatui::{backend::TestBackend, Frame, Terminal};
@@ -32,13 +31,8 @@ pub const PASSWORD: &str = "BombProof123!";
 pub const BOB_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../../test-support/anvil.rs"]
+mod anvil_support;
 
 pub struct Anvil {
     child: Child,
@@ -47,13 +41,10 @@ pub struct Anvil {
 
 impl Anvil {
     pub fn start() -> Self {
-        let port = free_port();
-        let child = Command::new("anvil")
-            .args(["--port", &port.to_string(), "--chain-id", "943", "--silent"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "943"]);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self { child, port };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -125,23 +116,17 @@ impl ForkedAnvil {
     const TESTNET_RPC: &'static str = "https://rpc.v4.testnet.pulsechain.com";
 
     pub fn start() -> Option<Self> {
-        let port = free_port();
-        let child = Command::new("anvil")
-            .args([
-                "--fork-url",
-                Self::TESTNET_RPC,
-                "--chain-id",
-                "943",
-                "--port",
-                &port.to_string(),
-                "--hardfork",
-                "prague", // EIP-7702 support
-                "--silent",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args([
+            "--fork-url",
+            Self::TESTNET_RPC,
+            "--chain-id",
+            "943",
+            "--hardfork",
+            "prague", // EIP-7702 support
+        ]);
+        // An unreachable fork RPC means no port line: skip, as before.
+        let (child, port) = anvil_support::spawn_on_free_port(cmd, Duration::from_secs(60)).ok()?;
         let anvil = Self { child, port };
         // Bounded readiness probe: the fork must load the testnet head.
         let deadline = Instant::now() + Duration::from_secs(15);

@@ -8,20 +8,20 @@ use std::time::Duration;
 use vaughan_agent::proposal::TxProposal;
 use vaughan_agent::tools::{default_assist_registry, ToolContext};
 
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
+
 struct AnvilGuard {
     child: Child,
     rpc_url: String,
 }
 
 impl AnvilGuard {
-    fn spawn(port: u16) -> Self {
-        let child = Command::new("anvil")
-            .args(["-p", &port.to_string(), "--silent"])
-            .spawn()
-            .expect("Failed to start Anvil.");
-
-        std::thread::sleep(Duration::from_millis(400));
-        let rpc_url = format!("http://127.0.0.1:{}", port);
+    fn spawn() -> Self {
+        let (child, port) =
+            anvil_support::spawn_on_free_port(Command::new("anvil"), Duration::from_secs(10))
+                .expect("start anvil");
+        let rpc_url = format!("http://127.0.0.1:{port}");
         Self { child, rpc_url }
     }
 }
@@ -34,7 +34,7 @@ impl Drop for AnvilGuard {
 
 #[tokio::test]
 async fn test_assist_registry_and_proposals_with_anvil() {
-    let anvil = AnvilGuard::spawn(8556);
+    let anvil = AnvilGuard::spawn();
     let registry = default_assist_registry();
     let defs = registry.definitions();
 

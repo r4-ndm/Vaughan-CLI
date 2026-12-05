@@ -198,6 +198,7 @@ vaughan-core/src/
 vaughan-railgun/src/           # opt-in RAILGUN (feature `enabled`; wraps pinned railgun-rust)
 vaughan-tui/src/               # ratatui app: onboarding, unlock, dashboard, send, receive, settings
 vaughan-agent/skills/          # agent playbooks (any MCP host) — start at skills/INDEX.md
+test-support/anvil.rs          # the only way tests start anvil (`--port 0`; via `#[path]`)
 REQUIREMENTS.md  PLAN.md  TASKS.md   # requirements / plan / task backlog
 ```
 

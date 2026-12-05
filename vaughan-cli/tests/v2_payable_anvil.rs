@@ -7,8 +7,7 @@
 //! 3. Negative test: proving the regression is caught — sending `value > 0` with the
 //!    non-payable `swapExactTokensForTokens` reverts at `eth_estimateGas`.
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,13 +67,8 @@ const V2_ROUTER_MOCK_BYTECODE: &[u8] = &[
     0x00, // 45: STOP
 ];
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
 
 struct Anvil {
     child: Child,
@@ -83,13 +77,10 @@ struct Anvil {
 
 impl Anvil {
     fn start() -> Self {
-        let port = free_port();
-        let child = Command::new("anvil")
-            .args(["--port", &port.to_string(), "--chain-id", "943", "--silent"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args(["--chain-id", "943"]);
+        let (child, port) =
+            anvil_support::spawn_on_free_port(cmd, Duration::from_secs(10)).expect("start anvil");
         let anvil = Self { child, port };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

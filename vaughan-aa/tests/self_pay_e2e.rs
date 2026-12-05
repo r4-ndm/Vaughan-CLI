@@ -15,8 +15,7 @@
 //! Requires `anvil` on PATH and network access to the testnet RPC (for the
 //! fork). Skips (does not fail) when the fork cannot be reached.
 
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use alloy::consensus::{SignableTransaction, TxEip7702};
@@ -48,13 +47,8 @@ const IMPLEMENTATION: &str = "0x2A2b85EB1054d6f0c6c2E37dA05eD3E5feA684EF";
 /// PulseChain testnet v4 RPC — forked by anvil so the implementation exists.
 const TESTNET_RPC: &str = "https://rpc.v4.testnet.pulsechain.com";
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+#[path = "../../test-support/anvil.rs"]
+mod anvil_support;
 
 struct ForkedAnvil {
     child: Child,
@@ -65,23 +59,17 @@ impl ForkedAnvil {
     /// Start `anvil` forking the testnet, or `None` if the fork RPC is
     /// unreachable (the test then skips).
     fn start() -> Option<Self> {
-        let port = free_port();
-        let child = Command::new("anvil")
-            .args([
-                "--fork-url",
-                TESTNET_RPC,
-                "--chain-id",
-                "943",
-                "--port",
-                &port.to_string(),
-                "--hardfork",
-                "prague", // EIP-7702 support
-                "--silent",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("anvil must be on PATH (foundry)");
+        let mut cmd = Command::new("anvil");
+        cmd.args([
+            "--fork-url",
+            TESTNET_RPC,
+            "--chain-id",
+            "943",
+            "--hardfork",
+            "prague", // EIP-7702 support
+        ]);
+        // An unreachable fork RPC means no port line: skip, as before.
+        let (child, port) = anvil_support::spawn_on_free_port(cmd, Duration::from_secs(60)).ok()?;
         let anvil = Self {
             child,
             url: format!("http://127.0.0.1:{port}"),
