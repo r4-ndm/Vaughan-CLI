@@ -696,4 +696,22 @@ mod lp_view {
         }
         assert_eq!(v.focus, Focus::Recipient);
     }
+
+    #[test]
+    fn pulsechain_explorer_is_codex_scan_and_allowlisted() {
+        use super::super::helpers::{explorer_display_name, is_catalog_explorer_host};
+        use alloy::primitives::Address;
+        use vaughan_core::chains::evm::networks::explorer_address_url;
+        let url = explorer_address_url(369, Address::ZERO).unwrap();
+        let host = url::Url::parse(&url)
+            .unwrap()
+            .host_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(host, "scan.codex.io");
+        assert!(is_catalog_explorer_host(&host));
+        assert!(!is_catalog_explorer_host("evil.example"));
+        assert_eq!(explorer_display_name(369), "Codex Scan");
+        assert_eq!(explorer_display_name(943), "Look Scanner");
+    }
 }

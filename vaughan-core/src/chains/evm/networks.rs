@@ -233,6 +233,11 @@ pub fn ethereum_mainnet() -> EvmNetworkConfig {
 ///
 /// Gas is typically fractions of a gwei, so the default priority fee is 0.01
 /// gwei instead of Ethereum's 1.5 gwei (audit finding 4.2).
+///
+/// Explorer links go to Codex Scan. Its chain slug (`/pls`) is part of the base,
+/// so pages resolve as `/pls/address/0x…` and `/pls/tx/0x…`. ABI fetches still
+/// use PulseScan's Blockscout `getabi` API (`browser::abi`), which Codex Scan
+/// does not offer.
 pub fn pulsechain_mainnet() -> EvmNetworkConfig {
     EvmNetworkConfig::new(
         "pulsechain",
@@ -251,7 +256,7 @@ pub fn pulsechain_mainnet() -> EvmNetworkConfig {
         "https://rpc.gigatheminter.com",
     ])
     .with_priority_fee_wei(10_000_000) // 0.01 gwei
-    .with_explorer("https://scan.pulsechain.com")
+    .with_explorer("https://scan.codex.io/pls")
 }
 
 /// PulseChain testnet v4 (chain id 943).
@@ -505,7 +510,22 @@ mod tests {
             )
         );
         let main = explorer_address_url(369, pool).unwrap();
-        assert!(main.starts_with("https://scan.pulsechain.com/address/"));
+        assert_eq!(
+            main,
+            format!(
+                "https://scan.codex.io/pls/address/{}",
+                pool.to_checksum(None)
+            )
+        );
+        let tx = explorer_tx_url(
+            369,
+            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .unwrap();
+        assert_eq!(
+            tx,
+            "https://scan.codex.io/pls/tx/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
     }
 
     #[test]

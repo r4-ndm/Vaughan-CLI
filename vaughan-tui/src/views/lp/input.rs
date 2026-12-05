@@ -974,13 +974,7 @@ impl LpView {
         };
         match super::helpers::open_explorer_url(&url) {
             Ok(()) => {
-                let name = if self.chain_id == 943 {
-                    "Look Scanner"
-                } else if self.chain_id == 369 {
-                    "PulseScan"
-                } else {
-                    "block explorer"
-                };
+                let name = super::helpers::explorer_display_name(self.chain_id);
                 KeyOutcome::Flash(format!("Opened {name}"))
             }
             Err(e) => {

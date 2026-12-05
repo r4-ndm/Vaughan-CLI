@@ -339,13 +339,7 @@ impl LpView {
             self.done_title.as_str()
         };
         let box_title = format!(" {title} ");
-        let explorer_name = if self.chain_id == 943 {
-            "Look Scanner"
-        } else if self.chain_id == 369 {
-            "PulseScan"
-        } else {
-            "block explorer"
-        };
+        let explorer_name = super::helpers::explorer_display_name(self.chain_id);
         let has_scan =
             vaughan_core::chains::evm::networks::explorer_tx_url(self.chain_id, hash).is_some();
         let mut lines = vec![

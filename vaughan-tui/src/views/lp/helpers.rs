@@ -763,6 +763,27 @@ pub(crate) fn contract_explorer_lines(
     out
 }
 
+/// On-screen name of the chain's catalog explorer, for flashes and the done screen.
+///
+/// Must track `explorer_url` in `vaughan_core::chains::evm::networks`.
+pub(crate) fn explorer_display_name(chain_id: u64) -> &'static str {
+    match chain_id {
+        943 => "Look Scanner",
+        369 => "Codex Scan",
+        _ => "block explorer",
+    }
+}
+
+/// True when `host` is the host of some built-in network's explorer — the only
+/// hosts `open_explorer_url` will hand to the system browser.
+pub(crate) fn is_catalog_explorer_host(host: &str) -> bool {
+    vaughan_core::chains::evm::networks::builtin_networks()
+        .into_iter()
+        .filter_map(|n| n.explorer_url)
+        .filter_map(|base| url::Url::parse(&base).ok())
+        .any(|u| u.host_str() == Some(host))
+}
+
 /// Open a Vaughan-built explorer HTTPS URL in the system browser (Look Scanner, etc.).
 pub(crate) fn open_explorer_url(url: &str) -> Result<(), String> {
     let url = url.trim();
@@ -771,13 +792,7 @@ pub(crate) fn open_explorer_url(url: &str) -> Result<(), String> {
         return Err("explorer URL must be https".into());
     }
     let host = parsed.host_str().unwrap_or("");
-    let allowed = vaughan_core::chains::evm::networks::builtin_networks()
-        .into_iter()
-        .filter_map(|n| n.explorer_url)
-        .filter_map(|base| url::Url::parse(&base).ok())
-        .filter_map(|u| u.host_str().map(str::to_string))
-        .collect::<Vec<_>>();
-    if !allowed.iter().any(|h| h == host) {
+    if !is_catalog_explorer_host(host) {
         return Err(format!("refusing to open non-catalog explorer host {host}"));
     }
 
