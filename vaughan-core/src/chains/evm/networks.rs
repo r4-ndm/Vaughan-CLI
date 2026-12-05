@@ -18,14 +18,23 @@ pub struct RpcEndpoint {
 ///
 /// Precedence: `session_override` (CLI `--rpc-url`) → `persisted_primary` (Settings)
 /// → built-in default. Fallbacks are every other known endpoint for the network.
+///
+/// A `session_override` is exclusive: it gets **no** fallbacks. `--rpc-url` names a dev
+/// node or a dedicated provider, and the adapter's fallback is silent and sticky — one
+/// transport error would otherwise move reads *and broadcasts* to the public endpoints
+/// for the rest of the session (a tx signed for an anvil fork of chain 369 reaching
+/// `rpc.pulsechain.com`; a private-relay send landing in the public mempool). An
+/// unreachable override must fail loudly instead.
 pub fn resolve_rpc_endpoints(
     net: &EvmNetworkConfig,
     persisted_primary: Option<&str>,
     session_override: Option<&str>,
 ) -> (String, Vec<String>) {
-    let primary = session_override
+    if let Some(url) = session_override {
+        return (url.to_string(), Vec::new());
+    }
+    let primary = persisted_primary
         .map(str::to_string)
-        .or_else(|| persisted_primary.map(str::to_string))
         .unwrap_or_else(|| net.rpc_url.clone());
 
     let mut fallbacks = Vec::new();
@@ -592,6 +601,23 @@ mod tests {
             .fallback_rpc_urls
             .iter()
             .any(|u| u.contains("publicnode")));
+    }
+
+    #[test]
+    fn resolve_rpc_endpoints_session_override_is_exclusive() {
+        let net = pulsechain_mainnet();
+        // Even with a persisted Settings primary, `--rpc-url` wins and gets no
+        // public fallbacks to leak reads or broadcasts to.
+        let (primary, fallbacks) = resolve_rpc_endpoints(
+            &net,
+            Some("https://rpc-pulsechain.g4mm4.io"),
+            Some("http://127.0.0.1:8545"),
+        );
+        assert_eq!(primary, "http://127.0.0.1:8545");
+        assert!(
+            fallbacks.is_empty(),
+            "override leaked fallbacks: {fallbacks:?}"
+        );
     }
 
     #[test]

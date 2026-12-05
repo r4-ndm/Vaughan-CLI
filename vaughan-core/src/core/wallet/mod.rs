@@ -2305,6 +2305,31 @@ mod tests {
         tempfile::tempdir().unwrap().path().join("wallet.json")
     }
 
+    /// `--rpc-url` must be the only endpoint: when it is down, reads fail instead
+    /// of being answered (and later broadcasts sent) by the network's public RPCs.
+    #[tokio::test]
+    async fn unreachable_rpc_override_fails_instead_of_using_public_rpcs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = WalletState::load(dir.path().join("wallet.json")).unwrap();
+        w.create(&password(), mnemonic()).unwrap();
+        w.set_active_network("pulsechain").unwrap();
+        // Loopback port 1: nothing listens, so the connection is refused at once.
+        w.set_rpc_override("http://127.0.0.1:1");
+
+        let (primary, fallbacks) = w.rpc_endpoints_for(w.networks().active());
+        assert_eq!(primary, "http://127.0.0.1:1");
+        assert!(
+            fallbacks.is_empty(),
+            "override leaked fallbacks: {fallbacks:?}"
+        );
+
+        let res = w.balance().await;
+        assert!(
+            res.is_err(),
+            "a dead --rpc-url must fail, but a public endpoint answered: {res:?}"
+        );
+    }
+
     #[test]
     fn load_uninitialized_when_no_file() {
         let w = WalletState::load(tmp_path()).unwrap();
