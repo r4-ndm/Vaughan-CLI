@@ -27,10 +27,10 @@ file 1138 vaughan-tui/src/views/browser.rs
 file 1980 vaughan-tui/src/views/dex.rs
 file 905 vaughan-tui/src/views/keys.rs
 file 990 vaughan-tui/src/views/lp/confirm.rs
-file 1006 vaughan-tui/src/views/lp/helpers.rs
-file 1035 vaughan-tui/src/views/lp/input.rs
-file 1414 vaughan-tui/src/views/lp/render.rs
-file 1244 vaughan-tui/src/views/lp/state.rs
+file 964 vaughan-tui/src/views/lp/helpers.rs
+file 1029 vaughan-tui/src/views/lp/input.rs
+file 1408 vaughan-tui/src/views/lp/render.rs
+file 1238 vaughan-tui/src/views/lp/state.rs
 file 1072 vaughan-tui/src/views/mod.rs
 file 1377 vaughan-tui/src/views/send.rs
 file 1572 vaughan-tui/src/views/settings.rs
