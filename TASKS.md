@@ -780,43 +780,36 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/lock-budget.txt`, and fails on any new one. Wired into `scripts/audit.sh`
       beside the size-budget ratchet. Negative-tested: injecting a held-lock site makes it
       exit 1.
-- [ ] **P2 (latent, pre-existing): 7 held-lock sites left to unwind** — see
-      `scripts/lock-budget.txt`. Two corrections to what an earlier pass of this file
-      claimed:
-      - It said **six**. It is **eight**: hand-scanning only looked at `jobs/*.rs` and
-        missed `vaughan-cli/src/serve.rs::stealth_scan` (RPC note-scanning under the lock)
-        and `vaughan-tui/src/app.rs::poll_jobs` — which holds it across `block_on` **on the
-        UI thread**, the most direct instance of the freeze the comment warns about.
-      - It called four of them "cheap wins… just drop the guard". **That is wrong.** All
-        four are `pub async fn (&self, ..)` on `WalletState`, so the returned future
-        borrows the guard and the borrow checker will not let you drop it first. Each needs
-        its body moved onto an owned snapshot type in `vaughan-core`, not a reordered
-        `drop`.
-      Accurate tiers, with the in-crate pattern each should copy:
-      - ~~`jobs/dex.rs::dex_swap_estimate_after_approve`~~ — **fixed**: snapshots under the
-        lock and drops it before the fee RPC, copying `jobs/send.rs::estimate_evm_fee`.
-        `network_rpc_snapshot()` + `is_unlocked()` reproduce `require_unlocked()`'s two
-        error cases (`NotInitialized`, then `WalletLocked`) in the same order, so the
-        error behaviour is unchanged. The ratchet dropped 8 → 7.
-      - `jobs/refresh.rs::{refresh_activity,refresh_allowances}` — need new methods on
-        `impl ChromeRpcSnapshot` (`vaughan-core/src/core/wallet/mod.rs:105`), which already
-        carries `rpc_url`/`fallback_rpc_urls`/`chain_id`/`address` — exactly their inputs.
-        `WalletState::activity` then delegates, keeping the logic in core.
-      - `jobs/refresh.rs::replace_broadcast` and `jobs/send.rs::send_stealth` — **money
-        paths**: both reach `self.broadcast(..)`. `detached_sign_context()` exists for
-        precisely this ("snapshot signer + RPC so a background job can drop the wallet
-        mutex before Trezor/Ledger USB or broadcast RPC"), so tractable, but testnet-first
-        per rule 5 and not to be done casually.
-      - `jobs/mcp.rs::mcp_queued_approve` — hardest: `execute_approval_with_fee` takes
-        `&mut WalletState` for the whole sign+broadcast by design, so it needs an interface
-        change.
-      - `serve.rs::stealth_scan`, `app.rs::poll_jobs` — not yet analysed.
-      None is a regression: at `50fd36d5` the detector finds 3 sites, one being `spawn_job`
-      with shape `AB` — that single 802-line function *contained* the 6 job violations. The
-      split turned one opaque blob into 6 individually named, attributable entries, so
-      3 → 8 is granularity, not new breakage.
-- [ ] Second pass candidates: `vaughan-core/src/core/wallet/mod.rs` (2287 lines),
-      `vaughan-tui/src/provider.rs` (1827 lines), `vaughan-tui/src/views/dex.rs` (1980
+- [ ] **P2 (latent, pre-existing): 1 held-lock site left to unwind** (was 8; see
+      `scripts/lock-budget.txt`). Pattern used for every fix: copy what the call needs
+      under the lock into an owned type in `vaughan-core`, drop the guard, then await;
+      the `WalletState` method delegates to the same type so there is one implementation.
+      - [x] `jobs/dex.rs::dex_swap_estimate_after_approve` — `network_rpc_snapshot()`.
+      - [x] `jobs/refresh.rs::{refresh_activity,refresh_allowances}` —
+            `account_read_context()` → `ChromeRpcSnapshot::{activity,list_allowances}`
+            (`core/wallet/reads.rs`).
+      - [x] `app.rs::poll_jobs` (UI thread) — `vaughan-tui/src/ui_rpc.rs`: LP Brew
+            flash via `LpBrewReadCtx`; swap token-out import via
+            `fetch_custom_token` + `add_custom_token`.
+      - [x] `serve.rs::stealth_scan` — `StealthScanContext` (owns the zeroizing stealth
+            keys; not `Clone`/`Debug`).
+      - [x] **Money paths** `jobs/refresh.rs::replace_broadcast`, `jobs/send.rs::send_stealth`
+            — `ReplacementPlan` (`core/wallet/replace.rs`) and `StealthSendPlan`, both
+            wrapping `DetachedSignContext` (now `broadcast(&self)` so one open signer sends
+            pay + announce in sequence). Anvil-tested (incl. a guard that a bad amount
+            sends nothing);
+            **testnet 943 verification required before merge (rule 5).**
+      - [ ] `jobs/mcp.rs::mcp_queued_approve` — `execute_approval_with_fee` takes
+            `&mut WalletState` for token launch / Ambire batch / resimulate / broadcast /
+            **wait-until-mined** / LP Brew auto-advance, so the lock is held until the tx
+            mines. Needs the executor split into locked plan + unlocked execute phases —
+            an interface change on a money path; design before code.
+      - [ ] **Checker blind spot:** functions taking `&WalletState` from a caller that
+            already holds the lock and then `block_on` an RPC are invisible to
+            `lock_discipline.py` — e.g. `views/assets.rs` import key, `views/receive.rs` and
+            `app.rs` stealth scans, `provider.rs::mcp_proposal_verify_table`.
+- [ ] Second pass candidates: `vaughan-core/src/core/wallet/mod.rs` (~2230 lines),
+      `vaughan-tui/src/provider.rs` (~1760 lines), `vaughan-tui/src/views/dex.rs` (1980
       lines), `vaughan-core/src/core/dex_lp.rs` (1896 lines), the `views/lp/*` module-doc
       gap above, and the six still-oversized `tui/render.rs` draw fns if someone wants to
       break those up by sub-widget next.

@@ -152,6 +152,40 @@ async fn send_stealth_fails_without_announcer() {
     );
 }
 
+/// A malformed amount must fail before anything is broadcast (regression guard for
+/// the plan/execute split: input checks stay in the no-I/O plan step).
+#[tokio::test]
+async fn send_stealth_rejects_bad_amount_before_paying() {
+    let anvil = Anvil::start();
+    plant_announcer(&anvil.url);
+    let dir = tempfile::tempdir().unwrap();
+    let wallet = funded_wallet(dir.path(), &anvil.url);
+    let from = wallet.active_address().unwrap().to_string();
+    let announcement = wallet
+        .prepare_stealth_payment(&wallet.stealth_uri().unwrap())
+        .unwrap();
+
+    let err = wallet
+        .send_stealth(&announcement, "not-a-number")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("amount"),
+        "expected an amount error, got {err}"
+    );
+    let nonce = rpc(
+        &anvil.url,
+        "eth_getTransactionCount",
+        json!([from, "latest"]),
+    )
+    .unwrap();
+    assert_eq!(nonce, json!("0x0"), "nothing may be sent for a bad amount");
+    assert_eq!(
+        wei_balance(&anvil.url, announcement.stealth_address),
+        U256::ZERO
+    );
+}
+
 #[tokio::test]
 async fn send_scan_sweep_on_anvil() {
     let anvil = Anvil::start();

@@ -6,12 +6,10 @@
 //! the tokio [`Handle`] explicitly and uses `block_on` — there is no ambient
 //! runtime on that thread.
 //!
-//! Lock discipline: most functions here lock the wallet only long enough to
-//! read a snapshot/endpoint and drop it before the RPC await, matching the rule
-//! `spawn_job` states ("never hold the wallet mutex across RPC / signing
-//! awaits"). One does **not** — [`replace_broadcast`] holds the guard across
-//! `block_on`, carried over unchanged from `spawn_job`; it is a money path, so
-//! re-scoping it is reviewed separately (tracked in `TASKS.md`).
+//! Lock discipline: every function here locks the wallet only long enough to
+//! read a snapshot/endpoint (or, for [`replace_broadcast`], a validated
+//! `ReplacementPlan`) and drops it before the RPC await, matching the rule
+//! `spawn_job` states ("never hold the wallet mutex across RPC / signing awaits").
 
 use std::sync::{Arc, Mutex};
 
@@ -198,6 +196,13 @@ pub(crate) fn replace_broadcast(
     entry: BroadcastEntry,
     kind: ReplaceKind,
 ) -> UiJobResult {
-    let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
-    UiJobResult::Send(handle.block_on(w.replace_broadcast(&entry, kind)))
+    // Validate + capture the signer under the lock; sign and send after releasing it.
+    let plan = wallet
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replacement_plan(&entry, kind);
+    UiJobResult::Send(match plan {
+        Ok(plan) => handle.block_on(plan.execute()),
+        Err(e) => Err(e),
+    })
 }

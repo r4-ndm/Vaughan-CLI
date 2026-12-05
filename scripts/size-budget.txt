@@ -7,7 +7,7 @@ file 887 vaughan-core/src/core/dex_catalog.rs
 file 1896 vaughan-core/src/core/dex_lp.rs
 file 875 vaughan-core/src/core/persistence.rs
 file 984 vaughan-core/src/core/proposal.rs
-file 2249 vaughan-core/src/core/wallet/mod.rs
+file 2236 vaughan-core/src/core/wallet/mod.rs
 file 925 vaughan-core/src/security/hardware/trezor/usb.rs
 file 1260 vaughan-hl/src/indicators/mod.rs
 file 950 vaughan-hl/src/live.rs
