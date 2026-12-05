@@ -91,7 +91,18 @@ if [ "$RUN_TESTS" -eq 1 ]; then
         anvil_version=$(anvil --version 2>/dev/null | head -1)
         case "$anvil_version" in
             *1\.2\.1*)
-                run_check "cargo test --workspace --locked" cargo test --workspace --locked --quiet
+                # Ambient signer env leaks into every test process (and the
+                # `vaughan` binaries tests spawn): STORE/MODE flip the fail-closed
+                # signer-store guard on for tempdir fixtures, SOCKET could point a
+                # test at a real running signer. Tests that need them set their own.
+                for v in VAUGHAN_SIGNER_STORE VAUGHAN_SIGNER_MODE VAUGHAN_SIGNER_SOCKET; do
+                    if [ -n "${!v+x}" ]; then
+                        note "unset $v for cargo test (was set in this shell)"
+                    fi
+                done
+                run_check "cargo test --workspace --locked" \
+                    env -u VAUGHAN_SIGNER_STORE -u VAUGHAN_SIGNER_MODE -u VAUGHAN_SIGNER_SOCKET \
+                    cargo test --workspace --locked --quiet
                 ;;
             *)
                 # Newer anvil replies to eth_sendTransaction before mining, which
