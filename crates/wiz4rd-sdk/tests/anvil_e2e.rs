@@ -75,19 +75,48 @@ async fn send_receipt(
     tx: TransactionRequest,
     step: &str,
 ) -> alloy::rpc::types::TransactionReceipt {
+    // Pad the estimate like the wallet does (vaughan-core `GAS_ESTIMATE_HEADROOM_BPS`,
+    // +25%). An exact estimate is only exact for the block it ran against: a V3 pool
+    // writes a new oracle observation only when block.timestamp has moved on, so a
+    // swap/mint estimated in one second and mined in the next can need ~20k more gas
+    // and revert out-of-gas (seen: mint used 438930 of a 438930 limit).
+    let mut tx = tx;
+    if tx.gas.is_none() {
+        let estimate = wp
+            .estimate_gas(tx.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{step}: gas estimate failed: {e}"));
+        tx.gas = Some(estimate.saturating_mul(12_500) / 10_000);
+    }
     let pending = wp
-        .send_transaction(tx)
+        .send_transaction(tx.clone())
         .await
         .unwrap_or_else(|e| panic!("{step}: broadcast failed: {e}"));
     let receipt = pending
         .get_receipt()
         .await
         .unwrap_or_else(|e| panic!("{step}: no receipt: {e}"));
-    assert!(
-        receipt.status(),
-        "{step}: tx reverted: {}",
-        receipt.transaction_hash
-    );
+    if !receipt.status() {
+        // Replay against the parent block so the failure names its revert reason
+        // instead of only a hash nobody can look up once the fork is gone.
+        let parent = receipt.block_number.unwrap_or(1).saturating_sub(1);
+        let mut replay = tx;
+        replay.from = Some(receipt.from);
+        let reason = match wp.call(replay).block(parent.into()).await {
+            Ok(out) => format!("replay at block {parent} succeeded ({out})"),
+            Err(e) => format!("replay at block {parent}: {e}"),
+        };
+        let limit = wp
+            .get_transaction_by_hash(receipt.transaction_hash)
+            .await
+            .ok()
+            .flatten()
+            .map(|t| alloy::consensus::Transaction::gas_limit(&t));
+        panic!(
+            "{step}: tx reverted: {} (gas used {} of limit {limit:?}): {reason}",
+            receipt.transaction_hash, receipt.gas_used
+        );
+    }
     eprintln!("{step}: ok ({})", receipt.transaction_hash);
     receipt
 }
