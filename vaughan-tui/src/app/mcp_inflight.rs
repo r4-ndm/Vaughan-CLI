@@ -6,18 +6,28 @@
 //! leave the approve card while the job runs, so its progress and outcome must be
 //! visible from anywhere: a spinner line in the chrome while it runs, a success
 //! flash when it lands, and a red failure flash that stays until Enter.
+//!
+//! Token launches take their own path (a `DeployToken` job), but follow the same
+//! rule as every queued approval: mark the proposal executing on approve, decided
+//! when it ends. Without that the file-queue poller re-showed the still-pending card
+//! while the deploy ran, and a second `y` deployed the token twice (943, 2026-12-06).
 
 use std::sync::atomic::AtomicU8;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use vaughan_core::core::proposal::TxProposal;
+use tokio::sync::oneshot;
+use vaughan_core::core::proposal::{ProposalQueue, TxProposal};
+use vaughan_core::core::token_launch::TokenLaunchOutcome;
+use vaughan_core::core::McpSessionToken;
 use vaughan_core::error::WalletError;
+use vaughan_provider::ProviderError;
 
-use super::App;
+use super::{App, PendingMcpTokenLaunch};
 use crate::jobs::mcp::McpApproveJob;
 use crate::jobs::UiJob;
 use crate::mcp_execute::McpApproveStage;
+use crate::views::TokenLaunchView;
 
 /// UI-thread state for the (at most one) MCP approval in flight.
 #[derive(Default)]
@@ -130,5 +140,70 @@ impl App {
     pub(super) fn set_error_flash(&mut self, title: &str, rows: Vec<(String, String)>) {
         self.set_success_flash(title, rows);
         self.chrome.flash_error = true;
+    }
+
+    /// Approved token launch: deploy it, and keep the queue from re-showing the card.
+    pub(super) fn begin_mcp_token_launch_deploy(
+        &mut self,
+        proposal_id: String,
+        reply: Option<oneshot::Sender<Result<String, ProviderError>>>,
+        name: String,
+        symbol: String,
+        supply: String,
+    ) {
+        // The card cleared the in-flight mark when it opened; restore it until the
+        // deploy ends, or the poller surfaces the same proposal again.
+        self.mcp.mark_proposal_executing(&proposal_id);
+        self.pending_mcp_token_launch = Some(PendingMcpTokenLaunch { proposal_id, reply });
+        let chain_id = self.wallet().networks().active().chain_id;
+        let mut view = TokenLaunchView::for_chain(chain_id);
+        view.begin_deploying(name.clone(), symbol.clone(), supply.clone());
+        self.view = super::View::TokenLaunch(view);
+        self.spawn_job(crate::jobs::UiJob::DeployToken {
+            name,
+            symbol,
+            supply,
+        });
+    }
+
+    /// Deploy finished: record the outcome in the queue and retire the proposal.
+    pub(super) fn finalize_mcp_token_launch(
+        &mut self,
+        result: &Result<TokenLaunchOutcome, WalletError>,
+    ) {
+        let Some(pending) = self.pending_mcp_token_launch.take() else {
+            return;
+        };
+        self.mcp.mark_proposal_decided(&pending.proposal_id);
+        let parent = self.wallet().path().parent().map(|p| p.to_path_buf());
+        match result {
+            Ok(outcome) => {
+                if let Some(dir) = parent.as_deref() {
+                    if let Ok(Some(token)) = McpSessionToken::read(dir) {
+                        let queue = ProposalQueue::new(dir);
+                        let _ = queue.mark_approved(
+                            &pending.proposal_id,
+                            &outcome.tx_hash,
+                            token.as_bytes(),
+                        );
+                    }
+                }
+                if let Some(reply) = pending.reply {
+                    let _ = reply.send(Ok(outcome.tx_hash.clone()));
+                }
+                let flash = format!(
+                    "Launched {} at {}",
+                    outcome.token.symbol, outcome.token.address
+                );
+                self.set_flash(flash);
+            }
+            Err(e) => {
+                let msg = e.user_message();
+                self.reject_queued_proposal(&pending.proposal_id, &msg);
+                if let Some(reply) = pending.reply {
+                    let _ = reply.send(Err(ProviderError::Internal(msg)));
+                }
+            }
+        }
     }
 }

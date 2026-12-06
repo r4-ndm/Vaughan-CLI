@@ -785,6 +785,13 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
       `test-support/anvil.rs`, no `--port`), and
       `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
+- [x] **MCP token launch ran twice on one approval** (2026-12-06, 943 testnet check) —
+      pre-existing: the token-launch approve path never marked the proposal executing,
+      and the card clears the in-flight mark when it opens, so while `DeployToken` ran the
+      file-queue poller re-showed the still-pending card; a second `y` deployed ALPHA
+      twice. Before the lock-free approve the UI froze through the deploy, which hid it.
+      Fixed in `app/mcp_inflight.rs` (executing on approve, decided at the end); contract
+      test `approved_proposal_is_not_resurfaced_while_it_runs`.
 - [ ] **P2 (latent, pre-existing): 7 held-lock sites left to unwind** — see
       `scripts/lock-budget.txt`. Two corrections to what an earlier pass of this file
       claimed:

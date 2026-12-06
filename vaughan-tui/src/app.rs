@@ -13,7 +13,6 @@ use vaughan_agent::paths::profile_dir;
 use vaughan_core::chains::evm::networks::{get_network_by_chain_id, resolve_switch_chain_id};
 use vaughan_core::chains::{Balance, EvmTransaction};
 use vaughan_core::core::proposal::{ProposalQueue, ProposalType};
-use vaughan_core::core::token_launch::TokenLaunchOutcome;
 use vaughan_core::core::{
     mark_replaced, operator_connect_allowed, push_recent, tui_mode_for_profile, AgentAutonomyTier,
     BroadcastEntry, McpSessionToken, OperatingMode, SignerClient, StateManager, WalletState,
@@ -1612,62 +1611,6 @@ impl App {
             symbol.clone(),
             supply_human.clone(),
         ))
-    }
-
-    fn begin_mcp_token_launch_deploy(
-        &mut self,
-        proposal_id: String,
-        reply: Option<oneshot::Sender<Result<String, ProviderError>>>,
-        name: String,
-        symbol: String,
-        supply: String,
-    ) {
-        self.pending_mcp_token_launch = Some(PendingMcpTokenLaunch { proposal_id, reply });
-        let chain_id = self.wallet().networks().active().chain_id;
-        let mut view = TokenLaunchView::for_chain(chain_id);
-        view.begin_deploying(name.clone(), symbol.clone(), supply.clone());
-        self.view = View::TokenLaunch(view);
-        self.spawn_job(UiJob::DeployToken {
-            name,
-            symbol,
-            supply,
-        });
-    }
-
-    fn finalize_mcp_token_launch(&mut self, result: &Result<TokenLaunchOutcome, WalletError>) {
-        let Some(pending) = self.pending_mcp_token_launch.take() else {
-            return;
-        };
-        let parent = self.wallet().path().parent().map(|p| p.to_path_buf());
-        match result {
-            Ok(outcome) => {
-                if let Some(dir) = parent.as_deref() {
-                    if let Ok(Some(token)) = McpSessionToken::read(dir) {
-                        let queue = ProposalQueue::new(dir);
-                        let _ = queue.mark_approved(
-                            &pending.proposal_id,
-                            &outcome.tx_hash,
-                            token.as_bytes(),
-                        );
-                    }
-                }
-                if let Some(reply) = pending.reply {
-                    let _ = reply.send(Ok(outcome.tx_hash.clone()));
-                }
-                let flash = format!(
-                    "Launched {} at {}",
-                    outcome.token.symbol, outcome.token.address
-                );
-                self.set_flash(flash);
-            }
-            Err(e) => {
-                let msg = e.user_message();
-                self.reject_queued_proposal(&pending.proposal_id, &msg);
-                if let Some(reply) = pending.reply {
-                    let _ = reply.send(Err(ProviderError::Internal(msg)));
-                }
-            }
-        }
     }
 
     fn expire_stale_approval(&mut self) {
