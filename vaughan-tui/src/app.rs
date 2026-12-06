@@ -3698,11 +3698,10 @@ impl App {
                 UiJob::PollTxStatus { tx_hash } => {
                     crate::jobs::refresh::poll_tx_status(&wallet, &handle, tx_hash)
                 }
-                UiJob::RefreshBroadcastStatuses { hashes } => {
-                    crate::jobs::refresh::refresh_broadcast_statuses(&wallet, &handle, hashes)
-                }
-                UiJob::ReplaceBroadcast { entry, kind } => {
-                    crate::jobs::refresh::replace_broadcast(&wallet, &handle, entry, kind)
+                job @ (UiJob::RefreshBroadcastStatuses { .. }
+                | UiJob::FindStuckNonce
+                | UiJob::ReplaceBroadcast { .. }) => {
+                    crate::jobs::refresh::history_job(&wallet, &handle, job)
                 }
                 UiJob::LpListPositions {
                     venue,

@@ -95,6 +95,7 @@ fn run_job(view: &mut SendView, job: UiJob, wallet: &WalletState, handle: &Handl
         | UiJob::RefreshAllowances
         | UiJob::PollTxStatus { .. }
         | UiJob::RefreshBroadcastStatuses { .. }
+        | UiJob::FindStuckNonce
         | UiJob::ReplaceBroadcast { .. }
         | UiJob::LpListPositions { .. }
         | UiJob::LpListV2Positions { .. }

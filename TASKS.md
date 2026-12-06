@@ -785,43 +785,36 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
       `test-support/anvil.rs`, no `--port`), and
       `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
-- [ ] **P2 (latent, pre-existing): 7 held-lock sites left to unwind** — see
-      `scripts/lock-budget.txt`. Two corrections to what an earlier pass of this file
-      claimed:
-      - It said **six**. It is **eight**: hand-scanning only looked at `jobs/*.rs` and
-        missed `vaughan-cli/src/serve.rs::stealth_scan` (RPC note-scanning under the lock)
-        and `vaughan-tui/src/app.rs::poll_jobs` — which holds it across `block_on` **on the
-        UI thread**, the most direct instance of the freeze the comment warns about.
-      - It called four of them "cheap wins… just drop the guard". **That is wrong.** All
-        four are `pub async fn (&self, ..)` on `WalletState`, so the returned future
-        borrows the guard and the borrow checker will not let you drop it first. Each needs
-        its body moved onto an owned snapshot type in `vaughan-core`, not a reordered
-        `drop`.
-      Accurate tiers, with the in-crate pattern each should copy:
-      - ~~`jobs/dex.rs::dex_swap_estimate_after_approve`~~ — **fixed**: snapshots under the
-        lock and drops it before the fee RPC, copying `jobs/send.rs::estimate_evm_fee`.
-        `network_rpc_snapshot()` + `is_unlocked()` reproduce `require_unlocked()`'s two
-        error cases (`NotInitialized`, then `WalletLocked`) in the same order, so the
-        error behaviour is unchanged. The ratchet dropped 8 → 7.
-      - `jobs/refresh.rs::{refresh_activity,refresh_allowances}` — need new methods on
-        `impl ChromeRpcSnapshot` (`vaughan-core/src/core/wallet/mod.rs:105`), which already
-        carries `rpc_url`/`fallback_rpc_urls`/`chain_id`/`address` — exactly their inputs.
-        `WalletState::activity` then delegates, keeping the logic in core.
-      - `jobs/refresh.rs::replace_broadcast` and `jobs/send.rs::send_stealth` — **money
-        paths**: both reach `self.broadcast(..)`. `detached_sign_context()` exists for
-        precisely this ("snapshot signer + RPC so a background job can drop the wallet
-        mutex before Trezor/Ledger USB or broadcast RPC"), so tractable, but testnet-first
-        per rule 5 and not to be done casually.
-      - `jobs/mcp.rs::mcp_queued_approve` — hardest: `execute_approval_with_fee` takes
-        `&mut WalletState` for the whole sign+broadcast by design, so it needs an interface
-        change.
-      - `serve.rs::stealth_scan`, `app.rs::poll_jobs` — not yet analysed.
-      None is a regression: at `50fd36d5` the detector finds 3 sites, one being `spawn_job`
-      with shape `AB` — that single 802-line function *contained* the 6 job violations. The
-      split turned one opaque blob into 6 individually named, attributable entries, so
-      3 → 8 is granularity, not new breakage.
-- [ ] Second pass candidates: `vaughan-core/src/core/wallet/mod.rs` (2287 lines),
-      `vaughan-tui/src/provider.rs` (1827 lines), `vaughan-tui/src/views/dex.rs` (1980
+- [ ] **P2 (latent, pre-existing): 1 held-lock site left to unwind** (was 8; see
+      `scripts/lock-budget.txt`). Pattern used for every fix: copy what the call needs
+      under the lock into an owned type in `vaughan-core`, drop the guard, then await;
+      the `WalletState` method delegates to the same type so there is one implementation.
+      - [x] `jobs/dex.rs::dex_swap_estimate_after_approve` — `network_rpc_snapshot()`.
+      - [x] `jobs/refresh.rs::{refresh_activity,refresh_allowances}` —
+            `account_read_context()` → `ChromeRpcSnapshot::{activity,list_allowances}`
+            (`core/wallet/reads.rs`).
+      - [x] `app.rs::poll_jobs` (UI thread) — `vaughan-tui/src/ui_rpc.rs`: LP Brew
+            flash via `LpBrewReadCtx`; swap token-out import via
+            `fetch_custom_token` + `add_custom_token`.
+      - [x] `serve.rs::stealth_scan` — `StealthScanContext` (owns the zeroizing stealth
+            keys; not `Clone`/`Debug`).
+      - [x] **Money paths** `jobs/refresh.rs::replace_broadcast`, `jobs/send.rs::send_stealth`
+            — `ReplacementPlan` (`core/wallet/replace.rs`) and `StealthSendPlan`, both
+            wrapping `DetachedSignContext` (now `broadcast(&self)` so one open signer sends
+            pay + announce in sequence). Anvil-tested (incl. a guard that a bad amount
+            sends nothing); **testnet 943 verified 2026-12-06** (stealth pay/scan/sweep,
+            speed-up, cancel, Trezor stealth pay).
+      - [ ] `jobs/mcp.rs::mcp_queued_approve` — `execute_approval_with_fee` takes
+            `&mut WalletState` for token launch / Ambire batch / resimulate / broadcast /
+            **wait-until-mined** / LP Brew auto-advance, so the lock is held until the tx
+            mines. Needs the executor split into locked plan + unlocked execute phases —
+            an interface change on a money path; design before code.
+      - [ ] **Checker blind spot:** functions taking `&WalletState` from a caller that
+            already holds the lock and then `block_on` an RPC are invisible to
+            `lock_discipline.py` — e.g. `views/assets.rs` import key, `views/receive.rs` and
+            `app.rs` stealth scans, `provider.rs::mcp_proposal_verify_table`.
+- [ ] Second pass candidates: `vaughan-core/src/core/wallet/mod.rs` (~2230 lines),
+      `vaughan-tui/src/provider.rs` (~1760 lines), `vaughan-tui/src/views/dex.rs` (1980
       lines), `vaughan-core/src/core/dex_lp.rs` (1896 lines), the `views/lp/*` module-doc
       gap above, and the six still-oversized `tui/render.rs` draw fns if someone wants to
       break those up by sub-widget next.
@@ -846,6 +839,41 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
 - [x] Dex builders: no `unwrap` after validate (map parse errors to `Result`)
 - [x] Session recent-broadcast list on History; cancel / speed-up pending (EIP-1559); live smoke cron
 - [ ] Stealth announcer CREATE2 on Pulse 369 (ops; needs funded PLS — see Phase 3)
+- [x] **Speed-up / cancel floor their fees to the current market** (2026-12-06, #31
+      testnet check) — a +25%/+50% bump of the stuck tx's own fee can't clear a tx stuck
+      *under* the base fee (943: 1 wei → 2 wei under 7). Now `max(bumped, market)`.
+      Anvil: `speed_up_rescues_a_tx_stuck_under_the_base_fee`.
+- [x] **History `x`: find and cancel a stuck tx History can't list** (2026-12-06) — History
+      is session-only, so after a restart a stuck nonce was unreachable. Compares the
+      node's latest vs pending nonce and offers a 0-value self-send cancel at the market fee,
+      showing nonce, network and fee first. Anvil: `forgotten_stuck_tx_is_found_and_cancelled`.
+- [ ] **Small UX bugs found in the 943 testnet check (2026-12-06)**
+      - Receive shows "(unlock to show stealth URI)" when the active wallet is a hardware
+        wallet; the real reason is that stealth needs a seed-phrase wallet.
+      - Receive sweep: the swept note stays in the list, so a second Enter re-sweeps and
+        fails with "Could not estimate the fee"; scan and sweep also run on the UI thread
+        (brief freeze).
+      - Send fee: moving onto Custom already focuses the gwei box pre-filled with the
+        normal fee, so Enter sends at that fee; on a short terminal the Custom row and box
+        are clipped below the panel with no scroll.
+      - History cancel/speed-up confirm card shows no fee amount (rule 4: show the fee).
+      - History: a replaced tx stays "pend" after `r` forever (the node no longer knows
+        its hash, read as Pending). When one tx of a nonce lands, mark the others replaced.
+      - The stuck-cancel card's first wording read like instructions to the user (fixed).
+- [ ] **P1 (pre-existing): stealth send ignores the fee the user picked** (2026-12-06, 943)
+      — Trezor stealth pay with "Ape" signed 2.55 gwei, the same as Normal:
+      `stealth_send_plan` takes no fee, so `DetachedSignContext` fills its own estimate.
+      Rule 4: sign with the fee shown. Thread the chosen `Fee` into the plan.
+- [ ] **Trezor UX found in the 943 check (2026-12-06)**
+      - A USB drop mid-sign returned to Send with the reason only on the status line;
+        the user couldn't tell it failed. Make the failure as visible as the MCP red flash.
+      - After "No such device" the signer still retries as a legacy tx (pointless; log:
+        "Trezor EIP-1559 sign failed; falling back to legacy tx").
+      - Esc on the confirm-on-device overlay does nothing visible: the abort flag is only
+        read between USB messages, and the host Cancel no-ops while the signer holds the
+        device. Say "press ✗ on your Trezor to cancel" on the overlay and on Esc.
+- [ ] **MCP approve card doesn't show the From wallet** (2026-12-06, 943) — it signs with the
+      active wallet; show which (rule 4).
 
 ## Distribution — npm as a human install path (scoped 2026-11-13, not started)
 

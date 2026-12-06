@@ -9,9 +9,9 @@ use alloy::signers::local::PrivateKeySigner;
 use alloy::signers::Signer;
 
 use crate::chains::evm::adapter::EvmAdapter;
-use crate::chains::{ChainAdapter, ChainTransaction, Fee, FeeDetails, TxHash};
+use crate::chains::{ChainAdapter, ChainTransaction, EvmTransaction, Fee, FeeDetails, TxHash};
 use crate::core::transaction::TransactionService;
-use crate::core::wallet::{NetworkRpcSnapshot, WalletState};
+use crate::core::wallet::{DetachedSignContext, NetworkRpcSnapshot, WalletState};
 use crate::error::WalletError;
 use crate::security::stealth::{
     announcement_topic0, check_stealth_address, compute_stealth_key, encode_announce_calldata,
@@ -58,17 +58,31 @@ impl WalletState {
 
     /// Native transfer to the stealth address plus `announce()` on the canonical
     /// announcer. Fails if the announcer has no code on this chain.
+    ///
+    /// Callers holding the wallet behind a mutex should take
+    /// [`Self::stealth_send_plan`] under the guard and execute it after releasing it.
     pub async fn send_stealth(
         &self,
         announcement: &StealthAnnouncement,
         value_wei: &str,
     ) -> Result<StealthSendResult, WalletError> {
-        self.require_announcer().await?;
-        let pay_tx = self
-            .send(&format!("{:#x}", announcement.stealth_address), value_wei)
-            .await?;
+        self.stealth_send_plan(announcement, value_wei)?
+            .execute()
+            .await
+    }
+
+    /// Build both transactions of a stealth payment and capture the signer, with no
+    /// network I/O. Every input check (amount, recipient, unlock) happens here, before
+    /// anything is sent.
+    pub fn stealth_send_plan(
+        &self,
+        announcement: &StealthAnnouncement,
+        value_wei: &str,
+    ) -> Result<StealthSendPlan, WalletError> {
         let value = U256::from_str(value_wei)
             .map_err(|_| WalletError::InvalidAmount(format!("invalid amount: {value_wei}")))?;
+        let pay_tx =
+            self.build_native_transfer(&format!("{:#x}", announcement.stealth_address), value_wei)?;
         let metadata = native_announce_metadata(announcement.view_tag, value);
         let data = encode_announce_calldata(announcement, &metadata);
         let from = self.unlocked_accounts()?.active_address();
@@ -85,10 +99,10 @@ impl WalletState {
                 "expected an EVM transaction".into(),
             ));
         };
-        let announce_tx = self.send_transaction(announce_tx).await?;
-        Ok(StealthSendResult {
+        Ok(StealthSendPlan {
+            signer: self.detached_sign_context()?,
             stealth_address: announcement.stealth_address,
-            pay_tx: TxHash(pay_tx.hash),
+            pay_tx,
             announce_tx,
         })
     }
@@ -171,16 +185,30 @@ impl WalletState {
              Anyone watching the stealth address can see the funds move there."
         ))
     }
+}
 
-    async fn read_adapter(&self) -> Result<EvmAdapter, WalletError> {
-        let net = self.networks().active();
-        let (primary, fallbacks) = self.rpc_endpoints_for(net);
-        EvmAdapter::new(&primary, net.chain_id, &net.name, &fallbacks).await
-    }
+/// A ready-to-send stealth payment from [`WalletState::stealth_send_plan`]: the
+/// native transfer, the `announce()` call, and the active signer. Not `Clone`/`Debug`:
+/// it holds the signer.
+pub struct StealthSendPlan {
+    signer: DetachedSignContext,
+    stealth_address: Address,
+    pay_tx: EvmTransaction,
+    announce_tx: EvmTransaction,
+}
 
-    async fn require_announcer(&self) -> Result<(), WalletError> {
-        let adapter = self.read_adapter().await?;
-        require_announcer_on(&adapter).await
+impl StealthSendPlan {
+    /// Check the announcer exists, then pay and announce (in that order, one signer).
+    pub async fn execute(self) -> Result<StealthSendResult, WalletError> {
+        let adapter = self.signer.rpc().adapter().await?;
+        require_announcer_on(&adapter).await?;
+        let pay = self.signer.broadcast(self.pay_tx, "Send").await?;
+        let announce = self.signer.broadcast(self.announce_tx, "tx").await?;
+        Ok(StealthSendResult {
+            stealth_address: self.stealth_address,
+            pay_tx: TxHash(pay.hash),
+            announce_tx: TxHash(announce.hash),
+        })
     }
 }
 

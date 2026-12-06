@@ -2,6 +2,10 @@
 //!
 //! Tab toggles **Broadcasts** (this session: cancel / speed-up pending) vs
 //! **Transfers** (ERC-20 logs). `m` opens.
+//!
+//! `x` looks for a stuck transaction History can't list (sent before a restart or
+//! from another app) and offers to cancel it; see
+//! `vaughan_core::core::NetworkRpcSnapshot::find_stuck_nonce`.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -12,7 +16,7 @@ use ratatui::{
     Frame,
 };
 use tokio::runtime::Handle;
-use vaughan_core::chains::{TxRecord, TxStatus};
+use vaughan_core::chains::{Fee, TxRecord, TxStatus};
 use vaughan_core::core::{
     format_base_units, mark_replaced, push_recent, BroadcastEntry, ReplaceKind, WalletState,
 };
@@ -47,6 +51,8 @@ pub struct HistoryView {
     tick: u64,
     status: String,
     pending_replace: Option<BroadcastEntry>,
+    /// Market fee for cancelling a stuck stand-in, shown on its confirm card.
+    stuck_fee: Option<Fee>,
 }
 
 impl Default for HistoryView {
@@ -67,6 +73,7 @@ impl HistoryView {
             tick: 0,
             status: String::new(),
             pending_replace: None,
+            stuck_fee: None,
         }
     }
 
@@ -85,6 +92,9 @@ impl HistoryView {
 
     fn refresh_status(&mut self) {
         self.status = match self.stage {
+            Stage::ConfirmReplace(_) if self.stuck_fee.is_some() => {
+                "Cancel the stuck transaction? Enter confirm · Esc back".into()
+            }
             Stage::ConfirmReplace(kind) => {
                 format!("{} pending tx? Enter confirm · Esc back", kind.label())
             }
@@ -92,10 +102,10 @@ impl HistoryView {
                 Pane::Broadcasts => {
                     let n = self.broadcasts.len();
                     if n == 0 {
-                        "No session broadcasts yet · Tab transfers · Esc home".into()
+                        "No session broadcasts yet · x stuck tx? · Tab transfers · Esc home".into()
                     } else {
                         format!(
-                            "{n} broadcasts · ↑/↓ · c cancel · u speed-up · r refresh · Tab transfers"
+                            "{n} broadcasts · ↑/↓ · c cancel · u speed-up · x stuck tx? · r refresh · Tab transfers"
                         )
                     }
                 }
@@ -140,6 +150,22 @@ impl HistoryView {
                 self.loading = false;
                 self.status = e.user_message();
             }
+            UiJobResult::StuckNonce(Ok(Some(stuck))) => {
+                self.loading = false;
+                self.pending_replace = Some(stuck.entry);
+                self.stuck_fee = Some(stuck.fee);
+                self.stage = Stage::ConfirmReplace(ReplaceKind::Cancel);
+                self.refresh_status();
+            }
+            UiJobResult::StuckNonce(Ok(None)) => {
+                self.loading = false;
+                self.status =
+                    "No stuck transaction: everything this wallet sent has gone through.".into();
+            }
+            UiJobResult::StuckNonce(Err(e)) => {
+                self.loading = false;
+                self.status = e.user_message();
+            }
             UiJobResult::Send(Ok(receipt)) => {
                 let old = receipt.entry.replaces.clone();
                 push_recent(&mut self.broadcasts, receipt.entry);
@@ -148,6 +174,7 @@ impl HistoryView {
                 }
                 self.stage = Stage::List;
                 self.pending_replace = None;
+                self.stuck_fee = None;
                 self.pane = Pane::Broadcasts;
                 self.selected = 0;
                 self.loading = false;
@@ -157,6 +184,7 @@ impl HistoryView {
                 self.loading = false;
                 self.stage = Stage::List;
                 self.pending_replace = None;
+                self.stuck_fee = None;
                 self.status = e.user_message();
             }
             _ => {}
@@ -174,7 +202,9 @@ impl HistoryView {
         let inner = brand::render_faded_box(frame, content, Some(brand::fade_line(&title)));
 
         if self.stage != Stage::List {
-            if let Stage::ConfirmReplace(kind) = self.stage {
+            if let (Some(e), Some(fee)) = (&self.pending_replace, &self.stuck_fee) {
+                frame.render_widget(Paragraph::new(stuck_cancel_lines(e, fee, net)), inner);
+            } else if let Stage::ConfirmReplace(kind) = self.stage {
                 let e = self.pending_replace.as_ref();
                 let lines = vec![
                     Line::from(format!("{} replacement", kind.label())),
@@ -225,6 +255,7 @@ impl HistoryView {
                     Line::from("No broadcasts this session."),
                     Line::from("Sends from Send / Ag / Dex / Browser land here."),
                     Line::from("Pending rows: c = cancel · u = speed-up."),
+                    Line::from("Stuck from before? x = find and cancel it."),
                 ]),
                 inner,
             );
@@ -315,6 +346,7 @@ impl HistoryView {
                 KeyCode::Esc => {
                     self.stage = Stage::List;
                     self.pending_replace = None;
+                    self.stuck_fee = None;
                     self.refresh_status();
                     KeyOutcome::Consumed
                 }
@@ -374,6 +406,11 @@ impl HistoryView {
             KeyCode::Char('u') | KeyCode::Char('U') if self.pane == Pane::Broadcasts => {
                 self.begin_replace(ReplaceKind::SpeedUp).acted()
             }
+            KeyCode::Char('x') | KeyCode::Char('X') if self.pane == Pane::Broadcasts => {
+                self.loading = true;
+                self.status = "Checking the network for a stuck transaction…".into();
+                KeyOutcome::StartJob(UiJob::FindStuckNonce)
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.selected = self.selected.saturating_sub(1);
                 KeyOutcome::Handled
@@ -430,4 +467,30 @@ fn short_hash(hash: &str) -> String {
     } else {
         hash.to_string()
     }
+}
+
+/// Confirm card for cancelling a stuck stand-in: the full request (what is sent, to
+/// whom, on which network, which nonce, at what fee) before a fresh Enter.
+fn stuck_cancel_lines(
+    e: &BroadcastEntry,
+    fee: &Fee,
+    net: &vaughan_core::chains::evm::EvmNetworkConfig,
+) -> Vec<Line<'static>> {
+    vec![
+        Line::from(format!("Stuck transaction found: nonce {}", e.nonce)),
+        Line::from("Sent before this session (or from another app), so it isn't listed."),
+        Line::from(""),
+        Line::from("Press Enter and the wallet sends this in its place (nothing to do yourself):"),
+        Line::from(format!("  Send:     0 {} to yourself", net.native_symbol)),
+        Line::from(format!("  To:       {}", e.to)),
+        Line::from(format!("  Network:  {}", net.name)),
+        Line::from(format!("  Nonce:    {} (same as the stuck one)", e.nonce)),
+        Line::from(format!(
+            "  Fee:      about {} (current network fee)",
+            fee.total
+        )),
+        Line::from(""),
+        Line::from("Whatever the stuck transaction was, it will not happen."),
+        Line::from("Enter cancel it · Esc back"),
+    ]
 }
