@@ -812,9 +812,15 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
         precisely this ("snapshot signer + RPC so a background job can drop the wallet
         mutex before Trezor/Ledger USB or broadcast RPC"), so tractable, but testnet-first
         per rule 5 and not to be done casually.
-      - `jobs/mcp.rs::mcp_queued_approve` — hardest: `execute_approval_with_fee` takes
-        `&mut WalletState` for the whole sign+broadcast by design, so it needs an interface
-        change.
+      - ~~`jobs/mcp.rs::mcp_queued_approve`~~ — **fixed (2026-12-06, testnet check
+        pending)**: `vaughan-tui/src/mcp_execute.rs` splits it into
+        `McpExecutionPlan::new` (under the lock, no I/O) and `execute` (unlocked: re-sim,
+        fee-spike check, sign+broadcast via `DetachedSignContext`, receipt wait, LP Brew
+        advance, which now takes a `NetworkRpcSnapshot`). The plan pins the wallet and
+        network at approve time. The UI navigates back at once, shows a progress line on
+        every screen, a red failure flash until Enter, and holds Send-family jobs until
+        the approval has broadcast (nonce safety). Covered by
+        `mcp_approve_runs_without_the_wallet_lock_and_reports_progress`.
       - `serve.rs::stealth_scan`, `app.rs::poll_jobs` — not yet analysed.
       None is a regression: at `50fd36d5` the detector finds 3 sites, one being `spawn_job`
       with shape `AB` — that single 802-line function *contained* the 6 job violations. The

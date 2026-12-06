@@ -24,7 +24,7 @@ use crate::core::dex_lp::{
 };
 use crate::core::dex_quote::{min_out_after_slippage, DEFAULT_DEX_SLIPPAGE_BPS};
 use crate::core::proposal::{ProposalType, TxProposal};
-use crate::core::WalletState;
+use crate::core::{NetworkRpcSnapshot, WalletState};
 use crate::error::WalletError;
 
 /// Serializable mirror of [`V3LpDeployParams`] for job persistence.
@@ -300,12 +300,43 @@ pub async fn lp_deploy_wallet_gas_limit(
     wallet: &WalletState,
     tx: &EvmTransaction,
 ) -> Result<u64, WalletError> {
+    let fee = wallet.estimate_transaction_fee(gas_probe(tx)).await?;
+    gas_limit_of(fee)
+}
+
+/// Same as [`lp_deploy_wallet_gas_limit`], from an RPC snapshot, so a caller can
+/// run it without holding the wallet mutex.
+pub async fn lp_deploy_rpc_gas_limit(
+    rpc: &NetworkRpcSnapshot,
+    tx: &EvmTransaction,
+) -> Result<u64, WalletError> {
+    let fee = rpc_estimate_fee(rpc, gas_probe(tx)).await?;
+    gas_limit_of(fee)
+}
+
+/// Network fee estimate for `tx` on the snapshot's network (no wallet access).
+pub async fn rpc_estimate_fee(
+    rpc: &NetworkRpcSnapshot,
+    tx: EvmTransaction,
+) -> Result<crate::chains::Fee, WalletError> {
+    use crate::chains::ChainAdapter;
+    let adapter = rpc.adapter().await?;
+    adapter
+        .estimate_fee(&crate::chains::ChainTransaction::Evm(tx))
+        .await
+}
+
+/// `tx` with gas and fee fields cleared, so the estimate is a fresh one.
+fn gas_probe(tx: &EvmTransaction) -> EvmTransaction {
     let mut probe = tx.clone();
     probe.gas_limit = None;
     probe.gas_price = None;
     probe.max_fee_per_gas = None;
     probe.max_priority_fee_per_gas = None;
-    let fee = wallet.estimate_transaction_fee(probe).await?;
+    probe
+}
+
+fn gas_limit_of(fee: crate::chains::Fee) -> Result<u64, WalletError> {
     match fee.details {
         crate::chains::FeeDetails::Evm { gas_limit, .. } => Ok(gas_limit),
         _ => Err(WalletError::InvalidTransaction(
@@ -638,7 +669,7 @@ pub fn lp_deploy_step_to_proposal(
 /// After approve broadcast failed to enqueue mint, fix job legs and try once more.
 pub async fn lp_deploy_retry_after_approve(
     profile_dir: &Path,
-    wallet: &WalletState,
+    rpc: &NetworkRpcSnapshot,
     job_id: &str,
     session_secret: &[u8],
     source: &str,
@@ -655,13 +686,16 @@ pub async fn lp_deploy_retry_after_approve(
     job.params.amount1 = fixed.amount1;
     job.pending_wait = V3LpDeployWait::None;
     lp_deploy_job_save(profile_dir, &job)?;
-    lp_deploy_advance_after_broadcast(profile_dir, wallet, job_id, session_secret, source).await
+    lp_deploy_advance_after_broadcast(profile_dir, rpc, job_id, session_secret, source).await
 }
 
 /// After a step is broadcast: run wait, enqueue next proposal if any.
+///
+/// Takes an RPC snapshot rather than the wallet so the caller can run it (it
+/// waits on-chain) without holding the wallet mutex.
 pub async fn lp_deploy_advance_after_broadcast(
     profile_dir: &Path,
-    wallet: &WalletState,
+    rpc: &NetworkRpcSnapshot,
     job_id: &str,
     session_secret: &[u8],
     source: &str,
@@ -677,10 +711,10 @@ pub async fn lp_deploy_advance_after_broadcast(
 
     match lp_deploy_next_step(&mut job).await? {
         LpDeployStepOutcome::Step { tx, label, .. } => {
-            let gas_limit = lp_deploy_wallet_gas_limit(wallet, &tx).await?;
+            let gas_limit = lp_deploy_rpc_gas_limit(rpc, &tx).await?;
             let mut tx_for_fee = (*tx).clone();
             tx_for_fee.gas_limit = Some(gas_limit);
-            let estimated = wallet.estimate_transaction_fee(tx_for_fee).await.ok();
+            let estimated = rpc_estimate_fee(rpc, tx_for_fee).await.ok();
             let fee_wei = estimated.as_ref().and_then(|f| f.total_wei_evm());
             let mut proposal =
                 lp_deploy_step_to_proposal(&job, &label, (*tx).clone(), gas_limit, true, fee_wei)?;

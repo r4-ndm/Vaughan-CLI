@@ -134,8 +134,9 @@ pub use lp_deploy::{
     build_lp_deploy_batch_calls, lp_deploy_advance_after_broadcast, lp_deploy_estimate_gas_limit,
     lp_deploy_job_create, lp_deploy_job_load, lp_deploy_job_mark_done, lp_deploy_job_save,
     lp_deploy_next_step, lp_deploy_plan, lp_deploy_preflight, lp_deploy_retry_after_approve,
-    lp_deploy_step_to_proposal, lp_deploy_wallet_gas_limit, wait_after_label, LpDeployBatchPlan,
-    LpDeployJob, LpDeployJobStatus, LpDeployPlan, LpDeployStepOutcome, StoredLpDeployParams,
+    lp_deploy_rpc_gas_limit, lp_deploy_step_to_proposal, lp_deploy_wallet_gas_limit,
+    rpc_estimate_fee, wait_after_label, LpDeployBatchPlan, LpDeployJob, LpDeployJobStatus,
+    LpDeployPlan, LpDeployStepOutcome, StoredLpDeployParams,
 };
 pub use lp_smoke::{LpSmoke943Pair, LP_SMOKE_943, LP_SMOKE_943_VENUE, RPC_943};
 pub use mcp_host::{
