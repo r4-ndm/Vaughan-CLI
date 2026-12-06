@@ -7,8 +7,10 @@
 //! composed — one implementation for every caller.
 
 use super::{DetachedSignContext, WalletState};
-use crate::chains::EvmTransaction;
-use crate::core::broadcasts::{BroadcastEntry, BroadcastReceipt, ReplaceKind};
+use crate::chains::{ChainAdapter, ChainTransaction, EvmTransaction, Fee, FeeDetails};
+use crate::core::broadcasts::{
+    floor_fees_to_market, BroadcastEntry, BroadcastReceipt, ReplaceKind,
+};
 use crate::error::WalletError;
 
 /// A validated, ready-to-sign replacement (same nonce, bumped fees). Not `Clone`/`Debug`:
@@ -60,10 +62,44 @@ impl WalletState {
 }
 
 impl ReplacementPlan {
-    /// Sign and broadcast the replacement; the receipt's entry records what it replaces.
-    pub async fn execute(self) -> Result<BroadcastReceipt, WalletError> {
+    /// Raise the fees to the current market if the bump alone falls short, then sign and
+    /// broadcast. The receipt's entry records what it replaces.
+    pub async fn execute(mut self) -> Result<BroadcastReceipt, WalletError> {
+        self.floor_to_market().await;
         let mut receipt = self.signer.broadcast(self.tx, self.label).await?;
         receipt.entry.replaces = Some(self.replaces);
         Ok(receipt)
+    }
+
+    /// A stuck tx whose fee is under the base fee can't be rescued by a percentage bump
+    /// of that same fee ([`floor_fees_to_market`]). Reads the network's current fee (no
+    /// gas estimate: the limit is already set). If the read fails, the bumped fee is kept
+    /// and the node decides, as before this floor existed.
+    async fn floor_to_market(&mut self) {
+        let market = match self.signer.rpc().adapter().await {
+            Ok(adapter) => adapter
+                .estimate_fee(&ChainTransaction::Evm(self.tx.clone()))
+                .await
+                .ok(),
+            Err(_) => None,
+        };
+        if let Some(Fee {
+            details:
+                FeeDetails::Evm {
+                    max_fee_per_gas,
+                    max_priority_fee_per_gas,
+                    ..
+                },
+            ..
+        }) = market
+        {
+            floor_fees_to_market(
+                &mut self.tx,
+                max_fee_per_gas.as_deref(),
+                max_priority_fee_per_gas.as_deref(),
+            );
+        } else {
+            tracing::warn!("replacement: market fee unavailable, sending the bumped fee");
+        }
     }
 }

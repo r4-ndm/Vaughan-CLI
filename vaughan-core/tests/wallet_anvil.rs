@@ -925,3 +925,69 @@ async fn speed_up_pending_broadcast_on_anvil() {
         TxStatus::Confirmed
     );
 }
+
+/// A tx stuck *because* the base fee rose above its max fee can't be rescued by a
+/// +25% bump of its own fee; speed-up must floor to the current market fee
+/// (testnet 943: a 1-wei tx bumped to 2 wei stayed stuck under a 7-wei base fee).
+#[tokio::test]
+async fn speed_up_rescues_a_tx_stuck_under_the_base_fee() {
+    let anvil = Anvil::start_no_mining();
+    let dir = tempfile::tempdir().unwrap();
+    let wallet = funded_wallet(dir.path(), &anvil.url);
+    let amount = 10u128.pow(16);
+    let amount_s = amount.to_string();
+    let before = wei_balance(&anvil.url, ACCOUNT_6);
+
+    let fee = wallet
+        .estimate_fee(ACCOUNT_6, &amount_s)
+        .await
+        .expect("estimate");
+    let pending = wallet
+        .send_with_fee(ACCOUNT_6, &amount_s, &fee)
+        .await
+        .expect("pending send");
+    let old_max: u128 = pending
+        .entry
+        .max_fee_per_gas
+        .as_deref()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Base fee jumps well past the stuck tx and any +25% bump of it (kept under the
+    // 50-gwei testnet fee cap the adapter applies on chain 943).
+    let spike = format!("{:#x}", old_max * 10);
+    rpc(
+        &anvil.url,
+        "anvil_setNextBlockBaseFeePerGas",
+        json!([spike]),
+    )
+    .expect("set base fee");
+    let _ = rpc(&anvil.url, "evm_mine", json!([]));
+    assert_eq!(
+        wallet.get_tx_status(&pending.hash).await.expect("status"),
+        TxStatus::Pending,
+        "original must be priced out of the spiked block"
+    );
+
+    let sped = wallet
+        .replace_broadcast(&pending.entry, ReplaceKind::SpeedUp)
+        .await
+        .expect("speed-up");
+    let new_max: u128 = sped
+        .entry
+        .max_fee_per_gas
+        .as_deref()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        new_max > old_max * 5 / 4,
+        "speed-up must follow the market, not just bump: {old_max} -> {new_max}"
+    );
+
+    let _ = rpc(&anvil.url, "evm_mine", json!([]));
+    let receipt = wait_receipt(&anvil.url, &sped.hash);
+    assert_eq!(receipt["status"].as_str().unwrap(), "0x1");
+    assert_eq!(wei_balance(&anvil.url, ACCOUNT_6), before + amount);
+}

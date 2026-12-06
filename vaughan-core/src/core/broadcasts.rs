@@ -159,6 +159,30 @@ fn bump_replacement_fees(
     Ok((scale(max)?, scale(tip)?))
 }
 
+/// Raise a replacement's fees to at least the network's current suggestion.
+///
+/// The bump in [`BroadcastEntry::replacement_tx`] is relative to the stuck tx's own
+/// fee, so a tx that is stuck *because* its fee is below the base fee stays stuck
+/// after a +25% bump (1 wei → 2 wei). Wallets in the MetaMask family replace at
+/// `max(bumped, current market)`; this is the market half. The tip never exceeds
+/// the max fee. Unparseable market values leave the bumped fee unchanged.
+pub fn floor_fees_to_market(
+    tx: &mut EvmTransaction,
+    market_max_fee: Option<&str>,
+    market_tip: Option<&str>,
+) {
+    let parse = |s: Option<&str>| s.and_then(|s| U256::from_str(s.trim()).ok());
+    let max = parse(tx.max_fee_per_gas.as_deref())
+        .unwrap_or_default()
+        .max(parse(market_max_fee).unwrap_or_default());
+    let tip = parse(tx.max_priority_fee_per_gas.as_deref())
+        .unwrap_or_default()
+        .max(parse(market_tip).unwrap_or_default())
+        .min(max);
+    tx.max_fee_per_gas = Some(max.to_string());
+    tx.max_priority_fee_per_gas = Some(tip.to_string());
+}
+
 /// Push `entry` to the front of `list`, capping length.
 pub fn push_recent(list: &mut Vec<BroadcastEntry>, entry: BroadcastEntry) {
     list.retain(|e| e.hash != entry.hash);
@@ -212,6 +236,39 @@ mod tests {
         assert_eq!(tx.value, e.value);
         let max = U256::from_str(tx.max_fee_per_gas.as_deref().unwrap()).unwrap();
         assert!(max > U256::from(1000u64));
+    }
+
+    #[test]
+    fn replacement_is_floored_to_the_market_fee() {
+        // Testnet 943 case: a 1-wei tx bumps to 2 wei, still under a 7-wei base fee.
+        let e = BroadcastEntry {
+            max_fee_per_gas: Some("1".into()),
+            max_priority_fee_per_gas: Some("1".into()),
+            ..sample_entry()
+        };
+        let mut tx = e.replacement_tx(ReplaceKind::SpeedUp).unwrap();
+        assert_eq!(tx.max_fee_per_gas.as_deref(), Some("2"));
+        floor_fees_to_market(&mut tx, Some("6251249990"), Some("6251249976"));
+        assert_eq!(tx.max_fee_per_gas.as_deref(), Some("6251249990"));
+        assert_eq!(tx.max_priority_fee_per_gas.as_deref(), Some("6251249976"));
+    }
+
+    #[test]
+    fn market_floor_never_lowers_a_bump_and_caps_the_tip() {
+        let mut tx = sample_entry().replacement_tx(ReplaceKind::Cancel).unwrap();
+        let (max, tip) = (
+            tx.max_fee_per_gas.clone(),
+            tx.max_priority_fee_per_gas.clone(),
+        );
+        floor_fees_to_market(&mut tx, Some("10"), Some("not a number"));
+        assert_eq!(
+            (tx.max_fee_per_gas, tx.max_priority_fee_per_gas),
+            (max, tip)
+        );
+
+        let mut tx = sample_entry().replacement_tx(ReplaceKind::SpeedUp).unwrap();
+        floor_fees_to_market(&mut tx, None, Some("999999"));
+        assert_eq!(tx.max_priority_fee_per_gas, tx.max_fee_per_gas);
     }
 
     #[test]
