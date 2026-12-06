@@ -785,6 +785,14 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
       `test-support/anvil.rs`, no `--port`), and
       `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
+- [ ] **P1 (pre-existing): MCP fee-spike check is a dead end on noisy fee estimates**
+      (2026-12-06, 943 LP Brew) — the approve path refuses when a fresh estimate is >10%
+      over the proposal's stamped fee. On 943 estimates swing 0.1–6.25 gwei on an idle
+      chain, so LP Brew steps (stamped by the wallet itself) failed 1–2 times each; the
+      error says "ask the agent to re-propose" but there is no agent for auto-enqueued
+      steps, and the card returns with the same stale stamp. Fix: on a rise, re-show the
+      card with the fresh fee for a fresh approval (rule 4) instead of refusing.
+      Also: the card truncates "Deposit ALPHA" to "Deposit ALP…".
 - [x] **LP Brew step 1 queued by `vaughan lp deploy` could never be approved** (2026-12-06,
       943) — pre-existing: the CLI queued it with `estimated_fee_wei: None`, and the
       approve-time fee check treats an unverified fee as a spike, so it always refused
