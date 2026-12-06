@@ -246,12 +246,7 @@ pub enum UiJob {
         supply: String,
     },
     /// MCP file-queue approve: sign + broadcast off the UI thread.
-    McpQueuedApprove {
-        proposal_id: String,
-        source: String,
-        proposal: vaughan_core::core::proposal::TxProposal,
-        fee_override: Option<vaughan_core::chains::Fee>,
-    },
+    McpQueuedApprove(mcp::McpApproveJob),
 }
 
 /// Cached need-to-know strip shared across every unlocked screen.
@@ -270,6 +265,8 @@ pub struct ChromeSnapshot {
     pub flash_table: Option<Vec<(String, String)>>,
     /// When true, flash stays until the user presses Enter (LP Brew success).
     pub flash_dismiss_on_enter: bool,
+    /// Render the flash as a failure (red) instead of a success (green).
+    pub flash_error: bool,
     /// Ticks remaining before flash content clears (decremented each UI tick).
     pub flash_ticks_left: u8,
     /// Ticks remaining on the address-row "copied" spinner after `y`.

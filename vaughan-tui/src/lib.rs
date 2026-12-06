@@ -17,6 +17,7 @@ pub mod intent;
 pub mod jobs;
 pub mod killswitch;
 pub mod mcp;
+pub mod mcp_execute;
 pub mod provider;
 pub mod sentient_mcp;
 pub mod ui_rpc;

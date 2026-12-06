@@ -351,3 +351,79 @@ async fn lp_deploy_step_applies_fee_override_to_evm_tx() {
         Some(override_tip.to_string().as_str())
     );
 }
+
+/// The queued-approve job's contract: plan under the wallet lock, then sign,
+/// broadcast and wait for the receipt with the lock free, reporting each stage.
+/// Also pins decision "approved means approved": the wallet auto-locking after
+/// the plan is built does not cancel the transaction the user approved.
+#[tokio::test]
+async fn mcp_approve_runs_without_the_wallet_lock_and_reports_progress() {
+    use alloy::providers::{Provider, ProviderBuilder};
+    use std::sync::{Arc, Mutex};
+    use vaughan_tui::mcp_execute::{McpApproveStage, McpExecutionPlan};
+
+    let anvil = Anvil::start();
+    let dir = tempfile::tempdir().unwrap();
+    let wallet = Arc::new(Mutex::new(funded_wallet(dir.path(), &anvil)));
+
+    let recipient: Address = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+        .parse()
+        .unwrap();
+    let rpc = ProviderBuilder::new().connect_http(anvil.url().parse().unwrap());
+    let before = rpc.get_balance(recipient).await.unwrap();
+    let amount = U256::from(12_345u64);
+    let mut proposal = TxProposal::new(
+        "prop_lock_free",
+        ProposalType::NativeTransfer {
+            to: recipient,
+            amount_wei: amount,
+        },
+        recipient,
+        amount,
+        Bytes::new(),
+        21_000,
+        true,
+        "lock-free approve",
+    )
+    .with_chain(943, None);
+    // Generous stamped fee so the fee-spike guard passes on anvil.
+    proposal.estimated_fee_wei = Some(U256::from(10u64).pow(U256::from(18u64)));
+
+    let plan = {
+        let w = wallet.lock().unwrap();
+        McpExecutionPlan::new(&w, "prop_lock_free", &proposal, None).expect("plan")
+    };
+    // Auto-lock fires after approve: the approved transaction still goes out.
+    wallet.lock().unwrap().lock();
+
+    let seen = Mutex::new(Vec::new());
+    let progress = |stage: McpApproveStage| {
+        // Every stage runs with the wallet mutex free (the TUI keeps drawing).
+        let free = wallet.try_lock().is_ok();
+        seen.lock().unwrap().push((stage, free));
+    };
+    let hash = plan.execute(&progress).await.expect("approved tx executes");
+    assert!(hash.starts_with("0x"), "{hash}");
+
+    let seen = seen.into_inner().unwrap();
+    let stages: Vec<_> = seen.iter().map(|(s, _)| *s).collect();
+    assert_eq!(
+        stages,
+        vec![
+            McpApproveStage::Checking,
+            McpApproveStage::Signing,
+            McpApproveStage::Confirming,
+            McpApproveStage::Finishing,
+        ]
+    );
+    assert!(
+        seen.iter().all(|(_, free)| *free),
+        "wallet lock held during: {seen:?}"
+    );
+    let after = rpc.get_balance(recipient).await.unwrap();
+    assert_eq!(
+        after - before,
+        amount,
+        "recipient did not receive the transfer"
+    );
+}
