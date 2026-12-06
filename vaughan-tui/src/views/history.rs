@@ -480,7 +480,7 @@ fn stuck_cancel_lines(
         Line::from(format!("Stuck transaction found: nonce {}", e.nonce)),
         Line::from("Sent before this session (or from another app), so it isn't listed."),
         Line::from(""),
-        Line::from("Cancel it by replacing it with:"),
+        Line::from("Press Enter and the wallet sends this in its place (nothing to do yourself):"),
         Line::from(format!("  Send:     0 {} to yourself", net.native_symbol)),
         Line::from(format!("  To:       {}", e.to)),
         Line::from(format!("  Network:  {}", net.name)),
