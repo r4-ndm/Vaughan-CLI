@@ -790,7 +790,10 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       and the card clears the in-flight mark when it opens, so while `DeployToken` ran the
       file-queue poller re-showed the still-pending card; a second `y` deployed ALPHA
       twice. Before the lock-free approve the UI froze through the deploy, which hid it.
-      Fixed in `app/mcp_inflight.rs` (executing on approve, decided at the end); contract
+      It was 5 deploys, not 2: four in the same second from repeated `y` presses, and the
+      queue history recorded only 2 (each approve overwrote the pending launch).
+      Fixed in `app/mcp_inflight.rs` (executing on approve, decided at the end, and a
+      second approve while a launch runs is refused); contract
       test `approved_proposal_is_not_resurfaced_while_it_runs`.
 - [ ] **P2 (latent, pre-existing): 7 held-lock sites left to unwind** — see
       `scripts/lock-budget.txt`. Two corrections to what an earlier pass of this file

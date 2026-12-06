@@ -151,6 +151,12 @@ impl App {
         symbol: String,
         supply: String,
     ) {
+        // Second guard: one deploy at a time. A new approval while one runs would
+        // overwrite `pending_mcp_token_launch`, losing the first one's queue record.
+        if self.pending_mcp_token_launch.is_some() {
+            self.set_flash("A token launch is still running — approve this after it finishes");
+            return;
+        }
         // The card cleared the in-flight mark when it opened; restore it until the
         // deploy ends, or the poller surfaces the same proposal again.
         self.mcp.mark_proposal_executing(&proposal_id);
