@@ -797,6 +797,8 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       "Window too small — make it bigger or press Ctrl − " screen instead of a clipped one;
       (B, targeted) on approval cards keep Network / Gas / Fee visible first. Per-screen
       scrolling for the rest later.
+      (C, user idea) a show/hide key for the shortcut chips at the bottom, hidden by
+      default, so every screen gets those lines back for content.
 - [ ] **Approve card clips its detail lines on a short terminal** (2026-12-06, 943) — the LP
       createPool card cut off Network, Gas and Fee but still showed the footer, so the user
       could approve without seeing the fee and with no hint that lines were hidden
