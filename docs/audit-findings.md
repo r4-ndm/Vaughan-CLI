@@ -379,3 +379,88 @@ the split and now describes reality.
 **Not covered**: still no full line-by-line Pass A across `vaughan-core`'s 41k lines; the
 splits were verified as splits (token conservation + call-site correctness), which proves
 behaviour was *preserved*, not that the pre-existing behaviour is *correct*.
+
+---
+
+## 10. 2026-12-05 — custom RPC leak and three flaky-test causes
+
+Two kinds of defect, fixed in the same stretch. They're written down here because until now
+they lived only in commit messages, and both came from the same gap: a rule that nobody
+stated, so nobody tested it.
+
+### 10.1 P1 (privacy, money path) — a user-chosen RPC fell back to public RPCs (fixed)
+
+**What happened.** `resolve_rpc_endpoints` (`vaughan-core/src/chains/evm/networks.rs`)
+gave every primary endpoint the network's full public fallback list, including endpoints
+the user had picked *instead of* those public nodes:
+
+| Entry point | Fixed in |
+|---|---|
+| `--rpc-url` session override (also every anvil test via `set_rpc_override`) | `84c73943` |
+| Hand-typed "Custom RPC URL" in Settings on a built-in network | `10efe29b` |
+
+`EvmAdapter::with_provider` retries transport errors down the fallback list and then
+**sticks** to whichever endpoint answered. So one hiccup on the chosen node silently moved
+reads *and broadcasts* to public PulseChain RPCs for the rest of the session:
+
+- address and balance queries went to servers the user had chosen to avoid;
+- a send meant for a private node or protected relay could land in the public mempool;
+- a tx signed against an anvil fork of chain 369 could reach `rpc.pulsechain.com`;
+- tests pointed at anvil could silently run against the live network.
+
+We reproduced it: with the override set to a dead loopback port, `eth_getCode` for the
+ERC-5564 announcer returned the **live 943 testnet's** bytecode. The same leak explains a
+rare `stealth_anvil` flake: one transport error to local anvil moved the wallet onto
+the live testnet, where the announcer exists, so
+`scan_stealth_notes_fails_without_announcer` saw `Ok`.
+
+**Root cause.** The fallback feature (recommended in §4.2 for rate-limited public RPCs)
+was built without the rule **"an endpoint the user chose is exclusive."** Its tests only
+covered built-in picks, where falling back between public nodes leaks nothing new. The
+Custom RPC screen did disclose the fallbacks, but a disclosure doesn't make a sticky
+switch of *sends* acceptable when privacy is the main reason anyone types in a URL.
+
+**Fix.** `--rpc-url`, or a persisted primary that isn't one of the network's known
+endpoints, now resolves with no fallbacks. An unreachable custom node fails loudly
+instead of switching silently. Picking a built-in public node keeps the other public
+nodes as fallbacks, so there's nothing private to leak and resilience is kept. The
+Settings copy now says a custom URL is used alone.
+
+**How we stop it recurring.** Regression tests, each shown to fail on the old code:
+`resolve_rpc_endpoints_session_override_is_exclusive`,
+`resolve_rpc_endpoints_typed_in_settings_primary_is_exclusive` (unit), and
+`unreachable_rpc_override_fails_instead_of_using_public_rpcs`,
+`unreachable_typed_in_settings_rpc_fails_instead_of_using_public_rpcs` (wallet level,
+offline), plus `user_chosen_rpc_is_exclusive_on_every_builtin_network` (§10.3), so a
+network added later inherits the guard.
+
+### 10.2 Flaky tests — three independent causes (fixed)
+
+| # | Symptom | Cause | Fix | Guard today |
+|---|---|---|---|---|
+| 1 | ~130 tests across 12 binaries fail with `SignerStoreUnavailable` | `VAUGHAN_SIGNER_STORE` / `_MODE` exported in the developer's shell (e.g. after `vaughan serve sentient` setup) turn on fail-closed signer mode for every test process and spawned binary | `b09497d6`: `scripts/audit.sh --with-tests` (the CI path) unsets `VAUGHAN_SIGNER_STORE/MODE/SOCKET` | `vaughan-agent` canary `ambient_signer_env_is_unset` fails first, naming the cause and the fix |
+| 2 | "Address already in use"; or a test silently runs on *another test's* chain | 12 harnesses bound `127.0.0.1:0`, read the port, dropped it, then passed it to anvil (TOCTOU). 7 more used hard-coded ports and slept 400 ms instead of probing. The readiness probe passed against the other anvil | `98ef7f22`: `test-support/anvil.rs` runs anvil with `--port 0`, reads the bound port from its `Listening on` line, and keeps draining stdout | `scripts/anvil_ports.py` in `scripts/audit.sh` (§10.3) |
+| 3 | `liquidity_lifecycle_on_bsc_fork` reverts intermittently at mint or swap | Out of gas. The test sent with the exact `eth_estimateGas` value, but a V3 pool writes an oracle observation only once `block.timestamp` advances, so a mine in the next second can need ~20k more gas | #29 (`9d30060b`): the test pads 25% like the wallet does (`GAS_ESTIMATE_HEADROOM_BPS`). Not a product bug | The test itself, which now reports gas used vs limit on a revert |
+
+The §10.1 leak was itself a fourth flaky-test cause (the `stealth_anvil` flake): a leak in the product made a test
+nondeterministic. A flake that "only happens sometimes" was a real bug, which is the
+argument for never retrying a flaky test until it passes.
+
+### 10.3 Guards added
+
+Both gaps above were "a rule that nobody stated, so nobody tested it". Each now has a
+guard that fails on the original bug. Both were negative-tested, so a green result means
+something:
+
+- **`scripts/anvil_ports.py`**, in `scripts/audit.sh`: every `Command::new(..anvil..)`
+  outside `test-support/anvil.rs` must go through `spawn_on_free_port`, and a file that
+  starts anvil may pass no `--port`/`-p` (which is also the only way a pre-picked port
+  could reach anvil). It has built-in self-test fixtures and refuses to pass if it finds
+  no anvil at all. Injecting `--port 8545` into one harness, or starting one anvil with a
+  bare `.spawn()`, makes it exit 1. Binding a `TcpListener` for a deliberately closed
+  port (`live_balance_source_anvil.rs`'s dead-RPC test) is allowed.
+- **`user_chosen_rpc_is_exclusive_on_every_builtin_network`** (`networks.rs`): on every
+  network in `builtin_networks()`, `--rpc-url`, a typed-in Settings URL, and an override
+  over a persisted built-in pick all resolve with zero fallbacks. It asserts that at
+  least one network *has* fallbacks, so it can't pass vacuously. With the typed-in
+  branch of the fix removed, it fails and lists the leaked public PulseChain RPCs.

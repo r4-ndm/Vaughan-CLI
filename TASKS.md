@@ -780,6 +780,11 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/lock-budget.txt`, and fails on any new one. Wired into `scripts/audit.sh`
       beside the size-budget ratchet. Negative-tested: injecting a held-lock site makes it
       exit 1.
+- [x] **Write up and guard the custom-RPC leak and the flaky-test causes** (2026-12-06) —
+      `docs/audit-findings.md` §10. New guards, both negative-tested:
+      `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
+      `test-support/anvil.rs`, no `--port`), and
+      `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
 - [ ] **P2 (latent, pre-existing): 7 held-lock sites left to unwind** — see
       `scripts/lock-budget.txt`. Two corrections to what an earlier pass of this file
       claimed:
