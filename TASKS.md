@@ -780,6 +780,11 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/lock-budget.txt`, and fails on any new one. Wired into `scripts/audit.sh`
       beside the size-budget ratchet. Negative-tested: injecting a held-lock site makes it
       exit 1.
+- [x] **Write up and guard the custom-RPC leak and the flaky-test causes** (2026-12-06) —
+      `docs/audit-findings.md` §10. New guards, both negative-tested:
+      `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
+      `test-support/anvil.rs`, no `--port`), and
+      `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
 - [ ] **P2 (latent, pre-existing): 1 held-lock site left to unwind** (was 8; see
       `scripts/lock-budget.txt`). Pattern used for every fix: copy what the call needs
       under the lock into an owned type in `vaughan-core`, drop the guard, then await;
@@ -797,8 +802,8 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
             — `ReplacementPlan` (`core/wallet/replace.rs`) and `StealthSendPlan`, both
             wrapping `DetachedSignContext` (now `broadcast(&self)` so one open signer sends
             pay + announce in sequence). Anvil-tested (incl. a guard that a bad amount
-            sends nothing);
-            **testnet 943 verification required before merge (rule 5).**
+            sends nothing); **testnet 943 verified 2026-12-06** (stealth pay/scan/sweep,
+            speed-up, cancel, Trezor stealth pay).
       - [ ] `jobs/mcp.rs::mcp_queued_approve` — `execute_approval_with_fee` takes
             `&mut WalletState` for token launch / Ambire batch / resimulate / broadcast /
             **wait-until-mined** / LP Brew auto-advance, so the lock is held until the tx

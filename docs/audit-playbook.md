@@ -7,7 +7,8 @@ Two halves, and both are required:
 
 1. **Mechanical** — `scripts/audit.sh`. fmt, clippy (default and railgun features),
    dependency advisories (`cargo audit`), tracked-file hygiene, a secrets scan that
-   fails on any hit, the default-build RAILGUN leak checks, and optionally the test
+   fails on any hit, the default-build RAILGUN leak checks, the size / wallet-lock /
+   anvil-port ratchets, and optionally the test
    suite and the installed binary. Cargo runs `--locked`, so the gate judges the
    committed `Cargo.lock`. It fails loudly. Cheap, repeatable, and it is not an audit.
 2. **Judgement** — this document. Reading the diff, deciding whether the code does
