@@ -49,6 +49,7 @@ opinion.
 Integration tests start anvil only through `test-support/anvil.rs` (std-only, pulled in
 with `#[path]`, not a crate): `--port 0` lets anvil bind a free port itself. Picking a
 port first, or hardcoding one, races parallel tests and other processes.
+`scripts/anvil_ports.py` (run by `scripts/audit.sh`) fails on any anvil started another way.
 
 ## Rules (single source of truth)
 

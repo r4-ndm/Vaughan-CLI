@@ -665,6 +665,53 @@ mod tests {
         );
     }
 
+    /// The exclusivity rule must hold on every built-in network, not just the
+    /// PulseChain one the targeted tests use (docs/audit-findings.md §10.1): a
+    /// network added later inherits the guard without anyone remembering it.
+    #[test]
+    fn user_chosen_rpc_is_exclusive_on_every_builtin_network() {
+        let custom = "https://my-private-node.example/rpc";
+        let mut with_fallbacks = 0;
+        for net in builtin_networks() {
+            let name = &net.name;
+            let builtin = resolve_rpc_endpoints(&net, None, None);
+            if !builtin.1.is_empty() {
+                with_fallbacks += 1;
+            }
+
+            let (primary, fallbacks) = resolve_rpc_endpoints(&net, None, Some(custom));
+            assert_eq!(primary, custom, "{name}: --rpc-url not used");
+            assert!(
+                fallbacks.is_empty(),
+                "{name}: --rpc-url leaked fallbacks: {fallbacks:?}"
+            );
+
+            let (primary, fallbacks) = resolve_rpc_endpoints(&net, Some(custom), None);
+            assert_eq!(primary, custom, "{name}: typed-in RPC not used");
+            assert!(
+                fallbacks.is_empty(),
+                "{name}: typed-in RPC leaked fallbacks: {fallbacks:?}"
+            );
+
+            // An override still wins over a persisted built-in pick, alone.
+            if let Some(known) = net.known_rpc_endpoints().into_iter().last() {
+                let (primary, fallbacks) =
+                    resolve_rpc_endpoints(&net, Some(&known.url), Some(custom));
+                assert_eq!(primary, custom, "{name}: override lost to Settings pick");
+                assert!(
+                    fallbacks.is_empty(),
+                    "{name}: override leaked fallbacks: {fallbacks:?}"
+                );
+            }
+        }
+        // Without any network that *has* fallbacks, "no fallbacks" would pass
+        // vacuously.
+        assert!(
+            with_fallbacks > 0,
+            "no built-in network has fallbacks; test is vacuous"
+        );
+    }
+
     #[test]
     fn resolve_rpc_endpoints_user_primary_with_fallbacks() {
         let net = pulsechain_mainnet();

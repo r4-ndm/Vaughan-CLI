@@ -209,6 +209,19 @@ else
     fail "python3 not found — wallet lock discipline cannot run (unchecked, not clean)"
 fi
 
+# ---------------------------------------------------------------- anvil ports
+section "anvil port discipline"
+
+# Fixed or pre-picked anvil ports raced under parallel tests and let a test run
+# silently on another test's chain (docs/audit-findings.md §10.2). Every anvil
+# must start via test-support/anvil.rs (--port 0). See scripts/anvil_ports.py.
+if command -v python3 >/dev/null 2>&1; then
+    run_check "every test anvil uses an OS-assigned port (scripts/anvil_ports.py)" \
+        python3 scripts/anvil_ports.py
+else
+    fail "python3 not found — anvil port discipline cannot run (unchecked, not clean)"
+fi
+
 # ---------------------------------------------------------------- tracked files
 section "tracked file hygiene"
 
