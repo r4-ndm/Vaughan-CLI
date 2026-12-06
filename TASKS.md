@@ -852,6 +852,23 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
         normal fee, so Enter sends at that fee; on a short terminal the Custom row and box
         are clipped below the panel with no scroll.
       - History cancel/speed-up confirm card shows no fee amount (rule 4: show the fee).
+      - History: a replaced tx stays "pend" after `r` forever (the node no longer knows
+        its hash, read as Pending). When one tx of a nonce lands, mark the others replaced.
+      - The stuck-cancel card's first wording read like instructions to the user (fixed).
+- [ ] **P1 (pre-existing): stealth send ignores the fee the user picked** (2026-12-06, 943)
+      — Trezor stealth pay with "Ape" signed 2.55 gwei, the same as Normal:
+      `stealth_send_plan` takes no fee, so `DetachedSignContext` fills its own estimate.
+      Rule 4: sign with the fee shown. Thread the chosen `Fee` into the plan.
+- [ ] **Trezor UX found in the 943 check (2026-12-06)**
+      - A USB drop mid-sign returned to Send with the reason only on the status line;
+        the user couldn't tell it failed. Make the failure as visible as the MCP red flash.
+      - After "No such device" the signer still retries as a legacy tx (pointless; log:
+        "Trezor EIP-1559 sign failed; falling back to legacy tx").
+      - Esc on the confirm-on-device overlay does nothing visible: the abort flag is only
+        read between USB messages, and the host Cancel no-ops while the signer holds the
+        device. Say "press ✗ on your Trezor to cancel" on the overlay and on Esc.
+- [ ] **MCP approve card doesn't show the From wallet** (2026-12-06, 943) — it signs with the
+      active wallet; show which (rule 4).
 
 ## Distribution — npm as a human install path (scoped 2026-11-13, not started)
 
