@@ -85,7 +85,24 @@ pub async fn run_lp_deploy(
     vaughan_core::core::lp_deploy_job_save(&prof, &job)?;
 
     let gas = lp_deploy_estimate_gas_limit(&params.rpc_url, params.chain_id, &tx).await?;
-    let proposal = lp_deploy_step_to_proposal(&job, &label, (*tx).clone(), gas, true, None)?;
+    // Stamp the fee the card shows and the approve path re-checks against, the same
+    // way follow-up steps do (`lp_deploy_advance_after_broadcast`). Without it the
+    // approve-time fee check can't verify the fee and always refuses (943, 2026-12-06),
+    // so a step 1 queued from here could never be approved.
+    let rpc = vaughan_core::core::NetworkRpcSnapshot {
+        rpc_url: params.rpc_url.clone(),
+        fallback_rpc_urls: Vec::new(),
+        chain_id: params.chain_id,
+        network_name: String::new(),
+    };
+    let mut tx_for_fee = (*tx).clone();
+    tx_for_fee.gas_limit = Some(gas);
+    let fee_wei = vaughan_core::core::rpc_estimate_fee(&rpc, tx_for_fee)
+        .await?
+        .total_wei_evm()
+        .ok_or_else(|| WalletError::Other("could not price LP Brew step 1 (no EVM fee)".into()))?;
+    let proposal =
+        lp_deploy_step_to_proposal(&job, &label, (*tx).clone(), gas, true, Some(fee_wei))?;
     let queue = ProposalQueue::new(&prof);
     let session = vaughan_core::core::McpSessionToken::read(&prof)
         .ok()

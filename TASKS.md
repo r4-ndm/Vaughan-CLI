@@ -785,6 +785,22 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
       `test-support/anvil.rs`, no `--port`), and
       `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
+- [x] **LP Brew step 1 queued by `vaughan lp deploy` could never be approved** (2026-12-06,
+      943) — pre-existing: the CLI queued it with `estimated_fee_wei: None`, and the
+      approve-time fee check treats an unverified fee as a spike, so it always refused
+      ("network fee is unverified or increased"). The CLI now stamps the network fee the
+      way `lp_deploy_advance_after_broadcast` does for later steps, and fails early if
+      it can't price the step.
+- [ ] **Small terminal windows hide parts of screens** (user request, 2026-12-06) — hit three
+      times in the 943 check (Send Custom fee row/box, approve card twice incl. the fee).
+      Next small PR after the testnet work: (A) below a minimum size, show one clear
+      "Window too small — make it bigger or press Ctrl − " screen instead of a clipped one;
+      (B, targeted) on approval cards keep Network / Gas / Fee visible first. Per-screen
+      scrolling for the rest later.
+- [ ] **Approve card clips its detail lines on a short terminal** (2026-12-06, 943) — the LP
+      createPool card cut off Network, Gas and Fee but still showed the footer, so the user
+      could approve without seeing the fee and with no hint that lines were hidden
+      (rule 4). Keep Network/Gas/Fee always visible (or scroll with a "more" marker).
 - [x] **MCP token launch ran twice on one approval** (2026-12-06, 943 testnet check) —
       pre-existing: the token-launch approve path never marked the proposal executing,
       and the card clears the in-flight mark when it opens, so while `DeployToken` ran the
