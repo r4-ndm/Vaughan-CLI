@@ -5,8 +5,14 @@
 //! signs and broadcasts without touching [`WalletState`], so a TUI job can take the
 //! plan under the mutex and send after releasing it. `replace_broadcast` is the two
 //! composed — one implementation for every caller.
+//!
+//! [`NetworkRpcSnapshot::find_stuck_nonce`] covers the tx History can't list: one sent
+//! before a restart (History is session-only) or by another app. It asks the node for
+//! the confirmed (`latest`) and the waiting (`pending`) nonce, the standard EIP-1559
+//! wallet check (MetaMask family); a gap means the `latest` nonce is stuck. The fix is
+//! the same cancel as above, on a [`BroadcastEntry::stuck`] stand-in.
 
-use super::{DetachedSignContext, WalletState};
+use super::{DetachedSignContext, NetworkRpcSnapshot, WalletState};
 use crate::chains::{ChainAdapter, ChainTransaction, EvmTransaction, Fee, FeeDetails};
 use crate::core::broadcasts::{
     floor_fees_to_market, BroadcastEntry, BroadcastReceipt, ReplaceKind,
@@ -101,5 +107,32 @@ impl ReplacementPlan {
         } else {
             tracing::warn!("replacement: market fee unavailable, sending the bumped fee");
         }
+    }
+}
+
+/// The first stuck nonce of an address, and what cancelling it would cost now.
+pub struct StuckNonce {
+    /// Stand-in to pass to [`WalletState::replacement_plan`] as a cancel.
+    pub entry: BroadcastEntry,
+    /// Current network fee for the cancel, shown to the user before they confirm.
+    pub fee: Fee,
+}
+
+impl NetworkRpcSnapshot {
+    /// `Some` when `from` has a tx waiting that the chain hasn't confirmed: the node's
+    /// pending nonce is ahead of its latest one. A just-sent tx also shows up here for
+    /// a few seconds; the confirm screen says it will be cancelled, whatever it is.
+    pub async fn find_stuck_nonce(&self, from: &str) -> Result<Option<StuckNonce>, WalletError> {
+        // A fresh adapter per call, so `get_nonce`'s short cache is always empty.
+        let adapter = self.adapter().await?;
+        let confirmed = adapter.get_nonce(from).await?;
+        let waiting = adapter.get_pending_nonce(from).await?;
+        if waiting <= confirmed {
+            return Ok(None);
+        }
+        let entry = BroadcastEntry::stuck(from, self.chain_id, confirmed);
+        let tx = entry.replacement_tx(ReplaceKind::Cancel)?;
+        let fee = adapter.estimate_fee(&ChainTransaction::Evm(tx)).await?;
+        Ok(Some(StuckNonce { entry, fee }))
     }
 }

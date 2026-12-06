@@ -85,6 +85,34 @@ impl BroadcastEntry {
         }
     }
 
+    /// Stand-in for a pending tx this session never saw (sent before a restart, or
+    /// by another wallet app): only its nonce is known. Only a [`ReplaceKind::Cancel`]
+    /// makes sense for it: a 0-value self-send whose fees come from the market floor
+    /// ([`floor_fees_to_market`]), since the stuck tx's own fees are unknown. Empty
+    /// `hash`; fees "0" so the bump contributes nothing.
+    pub fn stuck(from: &str, chain_id: u64, nonce: u64) -> Self {
+        Self {
+            hash: String::new(),
+            label: "Stuck".into(),
+            chain_id,
+            from: from.to_string(),
+            to: from.to_string(),
+            value: "0".into(),
+            data: None,
+            nonce,
+            gas_limit: Some(21_000),
+            max_fee_per_gas: Some("0".into()),
+            max_priority_fee_per_gas: Some("0".into()),
+            status: TxStatus::Pending,
+            replaces: None,
+        }
+    }
+
+    /// True for a [`Self::stuck`] stand-in (no hash: not broadcast this session).
+    pub fn is_stuck_stand_in(&self) -> bool {
+        self.hash.is_empty()
+    }
+
     /// True when cancel / speed-up may still compete in the mempool.
     pub fn is_replaceable(&self) -> bool {
         self.status == TxStatus::Pending
@@ -269,6 +297,21 @@ mod tests {
         let mut tx = sample_entry().replacement_tx(ReplaceKind::SpeedUp).unwrap();
         floor_fees_to_market(&mut tx, None, Some("999999"));
         assert_eq!(tx.max_priority_fee_per_gas, tx.max_fee_per_gas);
+    }
+
+    #[test]
+    fn stuck_stand_in_cancels_at_its_nonce_with_market_fees() {
+        let from = "0x3c3dBc13Ac0468113C8d0AbC27c96c388eE251f3";
+        let e = BroadcastEntry::stuck(from, 943, 5);
+        assert!(e.is_stuck_stand_in() && e.is_replaceable());
+        let mut tx = e.replacement_tx(ReplaceKind::Cancel).unwrap();
+        assert_eq!(
+            (tx.nonce, tx.to.as_str(), tx.value.as_str()),
+            (Some(5), from, "0")
+        );
+        assert_eq!(tx.gas_limit, Some(21_000));
+        floor_fees_to_market(&mut tx, Some("6251249990"), Some("6251249976"));
+        assert_eq!(tx.max_fee_per_gas.as_deref(), Some("6251249990"));
     }
 
     #[test]

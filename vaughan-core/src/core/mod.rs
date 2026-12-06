@@ -199,7 +199,7 @@ pub use v2_lp::{
 };
 pub use wallet::{
     ChromeRpcSnapshot, DetachedMessageSigner, DetachedSignContext, NetworkRpcSnapshot,
-    ReplacementPlan, UnlockPayload, WalletState,
+    ReplacementPlan, StuckNonce, UnlockPayload, WalletState,
 };
 pub use wiz4rd::{
     deployment_for_chain, position_manager as wiz4rd_position_manager,

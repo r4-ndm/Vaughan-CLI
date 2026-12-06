@@ -17,7 +17,7 @@ use secrecy::SecretString;
 use tokio::runtime::Handle;
 use vaughan_core::core::{BroadcastEntry, OperatingMode, ReplaceKind, WalletState};
 
-use super::{UiJobResult, UnlockCompletion};
+use super::{UiJob, UiJobResult, UnlockCompletion};
 
 pub(crate) fn unlock(
     wallet: &Arc<Mutex<WalletState>>,
@@ -159,7 +159,26 @@ pub(crate) fn poll_tx_status(
     })
 }
 
-pub(crate) fn refresh_broadcast_statuses(
+/// History's jobs (statuses, stuck-nonce check, cancel / speed-up), routed here so
+/// `App::spawn_job` stays within its size budget.
+pub(crate) fn history_job(
+    wallet: &Arc<Mutex<WalletState>>,
+    handle: &Handle,
+    job: UiJob,
+) -> UiJobResult {
+    match job {
+        UiJob::RefreshBroadcastStatuses { hashes } => {
+            refresh_broadcast_statuses(wallet, handle, hashes)
+        }
+        UiJob::ReplaceBroadcast { entry, kind } => replace_broadcast(wallet, handle, entry, kind),
+        other => {
+            debug_assert!(matches!(other, UiJob::FindStuckNonce));
+            find_stuck_nonce(wallet, handle)
+        }
+    }
+}
+
+fn refresh_broadcast_statuses(
     wallet: &Arc<Mutex<WalletState>>,
     handle: &Handle,
     hashes: Vec<String>,
@@ -190,7 +209,7 @@ pub(crate) fn refresh_broadcast_statuses(
     })
 }
 
-pub(crate) fn replace_broadcast(
+fn replace_broadcast(
     wallet: &Arc<Mutex<WalletState>>,
     handle: &Handle,
     entry: BroadcastEntry,
@@ -203,6 +222,20 @@ pub(crate) fn replace_broadcast(
         .replacement_plan(&entry, kind);
     UiJobResult::Send(match plan {
         Ok(plan) => handle.block_on(plan.execute()),
+        Err(e) => Err(e),
+    })
+}
+
+/// [`UiJob::FindStuckNonce`]: snapshot the RPC and address under the lock, then ask
+/// the node without it.
+fn find_stuck_nonce(wallet: &Arc<Mutex<WalletState>>, handle: &Handle) -> UiJobResult {
+    let snap = {
+        let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
+        w.network_rpc_snapshot()
+            .and_then(|rpc| Ok((rpc, w.active_address()?.to_string())))
+    };
+    UiJobResult::StuckNonce(match snap {
+        Ok((rpc, from)) => handle.block_on(rpc.find_stuck_nonce(&from)),
         Err(e) => Err(e),
     })
 }

@@ -991,3 +991,83 @@ async fn speed_up_rescues_a_tx_stuck_under_the_base_fee() {
     assert_eq!(receipt["status"].as_str().unwrap(), "0x1");
     assert_eq!(wei_balance(&anvil.url, ACCOUNT_6), before + amount);
 }
+
+/// A low-fee tx left waiting that this session never saw (History is session-only,
+/// so after a restart it isn't listed): `find_stuck_nonce` finds its nonce from the
+/// node alone, and cancelling the stand-in at the market fee clears it.
+#[tokio::test]
+async fn forgotten_stuck_tx_is_found_and_cancelled() {
+    let anvil = Anvil::start_no_mining();
+    let dir = tempfile::tempdir().unwrap();
+    let wallet = funded_wallet(dir.path(), &anvil.url);
+    let amount = 10u128.pow(16).to_string();
+    let before = wei_balance(&anvil.url, ACCOUNT_6);
+    let rpc_snap = wallet.network_rpc_snapshot().expect("snapshot");
+    let from = wallet.active_address().unwrap().to_string();
+
+    assert!(
+        rpc_snap
+            .find_stuck_nonce(&from)
+            .await
+            .expect("check")
+            .is_none(),
+        "nothing sent yet, nothing stuck"
+    );
+
+    // Waiting at the floor price (the base fee, no headroom): what a low-fee send leaves
+    // behind. Anvil drops a tx priced *under* the base fee when it mines (the real 943
+    // node kept it), so instead no block is mined until the cancel is in.
+    let block = rpc(&anvil.url, "eth_getBlockByNumber", json!(["latest", false])).unwrap();
+    let base = u128::from_str_radix(
+        block["baseFeePerGas"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("0x"),
+        16,
+    )
+    .unwrap();
+    let floor_gwei = format!("{}.{:09}", base / 1_000_000_000, base % 1_000_000_000);
+    let fee = wallet
+        .estimate_fee(ACCOUNT_6, &amount)
+        .await
+        .expect("estimate")
+        .with_custom_max_fee_gwei(&floor_gwei)
+        .expect("floor fee");
+    let stuck = wallet
+        .send_with_fee(ACCOUNT_6, &amount, &fee)
+        .await
+        .expect("pending send");
+    // `stuck` is now forgotten: only the node knows about it.
+
+    let found = rpc_snap
+        .find_stuck_nonce(&from)
+        .await
+        .expect("check")
+        .expect("the waiting tx must be found");
+    assert_eq!(found.entry.nonce, stuck.entry.nonce);
+    assert!(found.entry.is_stuck_stand_in());
+
+    let cancel = wallet
+        .replace_broadcast(&found.entry, ReplaceKind::Cancel)
+        .await
+        .expect("cancel");
+    assert_eq!(cancel.entry.nonce, stuck.entry.nonce);
+    assert_eq!(cancel.entry.value, "0");
+
+    let _ = rpc(&anvil.url, "evm_mine", json!([]));
+    let receipt = wait_receipt(&anvil.url, &cancel.hash);
+    assert_eq!(receipt["status"].as_str().unwrap(), "0x1");
+    assert_eq!(
+        wei_balance(&anvil.url, ACCOUNT_6),
+        before,
+        "the stuck payment must never land"
+    );
+    assert!(
+        rpc_snap
+            .find_stuck_nonce(&from)
+            .await
+            .expect("check")
+            .is_none(),
+        "nothing left stuck"
+    );
+}

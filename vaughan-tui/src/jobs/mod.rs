@@ -182,6 +182,8 @@ pub enum UiJob {
     RefreshBroadcastStatuses {
         hashes: Vec<String>,
     },
+    /// Look for a stuck nonce History can't list (sent before a restart / elsewhere).
+    FindStuckNonce,
     /// Cancel or speed-up a pending session broadcast.
     ReplaceBroadcast {
         entry: BroadcastEntry,
@@ -379,6 +381,8 @@ pub enum UiJobResult {
     /// One DCA slice attempt (ok or recorded failure).
     DcaSlice(Result<vaughan_agent::DcaFireResult, WalletError>),
     TxStatus(Result<vaughan_core::chains::TxStatus, WalletError>),
+    /// [`UiJob::FindStuckNonce`]: `None` when nothing is waiting.
+    StuckNonce(Result<Option<vaughan_core::core::StuckNonce>, WalletError>),
     /// Updated statuses for session broadcasts `(hash, status)`.
     BroadcastStatuses(Result<Vec<(String, vaughan_core::chains::TxStatus)>, WalletError>),
     /// V3 LP positions from NPM scan (owner + gen drop stale F3 races).

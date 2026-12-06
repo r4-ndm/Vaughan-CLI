@@ -19,7 +19,7 @@ mod fee;
 mod reads;
 mod replace;
 
-pub use replace::ReplacementPlan;
+pub use replace::{ReplacementPlan, StuckNonce};
 
 use std::path::{Path, PathBuf};
 

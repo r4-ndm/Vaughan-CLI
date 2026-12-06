@@ -834,6 +834,24 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
 - [x] Dex builders: no `unwrap` after validate (map parse errors to `Result`)
 - [x] Session recent-broadcast list on History; cancel / speed-up pending (EIP-1559); live smoke cron
 - [ ] Stealth announcer CREATE2 on Pulse 369 (ops; needs funded PLS — see Phase 3)
+- [x] **Speed-up / cancel floor their fees to the current market** (2026-12-06, #31
+      testnet check) — a +25%/+50% bump of the stuck tx's own fee can't clear a tx stuck
+      *under* the base fee (943: 1 wei → 2 wei under 7). Now `max(bumped, market)`.
+      Anvil: `speed_up_rescues_a_tx_stuck_under_the_base_fee`.
+- [x] **History `x`: find and cancel a stuck tx History can't list** (2026-12-06) — History
+      is session-only, so after a restart a stuck nonce was unreachable. Compares the
+      node's latest vs pending nonce and offers a 0-value self-send cancel at the market fee,
+      showing nonce, network and fee first. Anvil: `forgotten_stuck_tx_is_found_and_cancelled`.
+- [ ] **Small UX bugs found in the 943 testnet check (2026-12-06)**
+      - Receive shows "(unlock to show stealth URI)" when the active wallet is a hardware
+        wallet; the real reason is that stealth needs a seed-phrase wallet.
+      - Receive sweep: the swept note stays in the list, so a second Enter re-sweeps and
+        fails with "Could not estimate the fee"; scan and sweep also run on the UI thread
+        (brief freeze).
+      - Send fee: moving onto Custom already focuses the gwei box pre-filled with the
+        normal fee, so Enter sends at that fee; on a short terminal the Custom row and box
+        are clipped below the panel with no scroll.
+      - History cancel/speed-up confirm card shows no fee amount (rule 4: show the fee).
 
 ## Distribution — npm as a human install path (scoped 2026-11-13, not started)
 
