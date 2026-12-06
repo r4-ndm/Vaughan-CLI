@@ -7,7 +7,7 @@ file 887 vaughan-core/src/core/dex_catalog.rs
 file 1896 vaughan-core/src/core/dex_lp.rs
 file 875 vaughan-core/src/core/persistence.rs
 file 984 vaughan-core/src/core/proposal.rs
-file 2249 vaughan-core/src/core/wallet/mod.rs
+file 2236 vaughan-core/src/core/wallet/mod.rs
 file 925 vaughan-core/src/security/hardware/trezor/usb.rs
 file 1260 vaughan-hl/src/indicators/mod.rs
 file 950 vaughan-hl/src/live.rs
@@ -19,7 +19,7 @@ file 1842 vaughan-hl/src/tui/render.rs
 file 884 vaughan-hl/src/wire.rs
 file 1134 vaughan-mcp/src/browser_bridge.rs
 file 1165 vaughan-mcp/src/dispatch.rs
-file 4213 vaughan-tui/src/app.rs
+file 4212 vaughan-tui/src/app.rs
 file 1489 vaughan-tui/src/brand.rs
 file 1517 vaughan-tui/src/provider.rs
 file 1091 vaughan-tui/src/views/ag.rs
@@ -69,7 +69,7 @@ fn 276 vaughan-tui/src/app.rs::handle_key#2
 fn 297 vaughan-tui/src/app.rs::poll_jobs#1
 fn 295 vaughan-tui/src/app.rs::poll_mcp#1
 fn 188 vaughan-tui/src/app.rs::poll_provider#1
-fn 291 vaughan-tui/src/app.rs::spawn_job#1
+fn 290 vaughan-tui/src/app.rs::spawn_job#1
 fn 183 vaughan-tui/src/jobs/dca.rs::execute_dca_slice_job#1
 fn 207 vaughan-tui/src/provider.rs::describe_approval_with_fee#1
 fn 168 vaughan-tui/src/views/browser.rs::render#1

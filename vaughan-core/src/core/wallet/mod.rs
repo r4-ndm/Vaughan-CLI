@@ -17,6 +17,9 @@
 
 mod fee;
 mod reads;
+mod replace;
+
+pub use replace::{ReplacementPlan, StuckNonce};
 
 use std::path::{Path, PathBuf};
 
@@ -242,8 +245,11 @@ pub struct DetachedSignContext {
 
 impl DetachedSignContext {
     /// Fill nonce/fees if needed, sign, and broadcast. Does not touch [`WalletState`].
+    ///
+    /// Takes `&self` so one context (one open signer) can send several transactions
+    /// in sequence; nonces come from the pending count at each call.
     pub async fn broadcast(
-        self,
+        &self,
         tx: EvmTransaction,
         label: &str,
     ) -> Result<crate::core::broadcasts::BroadcastReceipt, WalletError> {
@@ -259,6 +265,11 @@ impl DetachedSignContext {
         })
     }
 
+    /// The network this context signs for (read-only checks before sending).
+    pub(crate) fn rpc(&self) -> &NetworkRpcSnapshot {
+        &self.rpc
+    }
+
     /// Fill nonce/fees if needed and sign without broadcasting (`eth_signTransaction`).
     /// Returns the `0x`-prefixed raw envelope.
     pub async fn sign_raw(self, tx: EvmTransaction) -> Result<String, WalletError> {
@@ -267,13 +278,13 @@ impl DetachedSignContext {
     }
 
     async fn prepare_and_sign(
-        self,
+        &self,
         mut tx: EvmTransaction,
     ) -> Result<(EvmAdapter, EvmTransaction, Vec<u8>), WalletError> {
         use crate::security::{SignRequest, SignResult};
 
         if tx.from.is_empty() {
-            tx.from = self.from;
+            tx.from = self.from.clone();
         }
         let adapter = self.rpc.adapter().await?;
         let missing_fees = tx.max_fee_per_gas.is_none() && tx.gas_price.is_none();
@@ -2003,30 +2014,6 @@ impl WalletState {
             contract,
             token,
         })
-    }
-
-    /// Cancel or speed-up a pending [`BroadcastEntry`](crate::core::broadcasts::BroadcastEntry) (same nonce, bumped fees).
-    pub async fn replace_broadcast(
-        &self,
-        entry: &crate::core::broadcasts::BroadcastEntry,
-        kind: crate::core::broadcasts::ReplaceKind,
-    ) -> Result<crate::core::broadcasts::BroadcastReceipt, WalletError> {
-        if !entry.is_replaceable() {
-            return Err(WalletError::InvalidTransaction(
-                "transaction is not pending — cannot replace".into(),
-            ));
-        }
-        let net = self.networks.active();
-        if entry.chain_id != net.chain_id {
-            return Err(WalletError::InvalidTransaction(format!(
-                "broadcast is on chain {} but wallet is on {}",
-                entry.chain_id, net.chain_id
-            )));
-        }
-        let tx = entry.replacement_tx(kind)?;
-        let mut receipt = self.broadcast(tx, kind.label()).await?;
-        receipt.entry.replaces = Some(entry.hash.clone());
-        Ok(receipt)
     }
 
     /// Poll inclusion status for a previously broadcast hash (Pending /
