@@ -13,7 +13,6 @@ use vaughan_agent::paths::profile_dir;
 use vaughan_core::chains::evm::networks::{get_network_by_chain_id, resolve_switch_chain_id};
 use vaughan_core::chains::{Balance, EvmTransaction};
 use vaughan_core::core::proposal::{ProposalQueue, ProposalType};
-use vaughan_core::core::token_launch::TokenLaunchOutcome;
 use vaughan_core::core::{
     mark_replaced, operator_connect_allowed, push_recent, tui_mode_for_profile, AgentAutonomyTier,
     BroadcastEntry, McpSessionToken, OperatingMode, SignerClient, StateManager, WalletState,
@@ -21,6 +20,8 @@ use vaughan_core::core::{
 use vaughan_core::error::WalletError;
 use vaughan_provider::{EventBus, ProviderError, ProviderEvent};
 use zeroize::Zeroize;
+
+mod mcp_inflight;
 
 use crate::jobs::{
     asset_index_for_address, chrome_assets_from_fetch, ChromeFocus, ChromeSnapshot, UiJob,
@@ -384,8 +385,8 @@ pub struct App {
     pending_mcp_token_launch: Option<PendingMcpTokenLaunch>,
     /// Screen to return to after the pending approval resolves.
     approve_return: Screen,
-    /// File-queue MCP approve running off-thread (keeps UI responsive).
-    mcp_approve_inflight: bool,
+    /// File-queue MCP approve running off-thread, and its progress.
+    mcp_approve: mcp_inflight::McpApproveTracker,
     /// Always-on status strip: native balance + gas price.
     chrome: ChromeSnapshot,
     /// MCP control plane (session + loopback listener).
@@ -573,7 +574,7 @@ impl App {
             connect_waiters: Vec::new(),
             pending_mcp_token_launch: None,
             approve_return: Screen::Dashboard,
-            mcp_approve_inflight: false,
+            mcp_approve: Default::default(),
             chrome: ChromeSnapshot {
                 loading: false,
                 ..ChromeSnapshot::default()
@@ -776,7 +777,7 @@ impl App {
                 &wallet,
                 &bridge_line,
                 &self.chrome.assets,
-                self.mcp_approve_inflight,
+                self.mcp_approve.inflight(),
                 self.tick,
             );
         } else {
@@ -823,7 +824,7 @@ impl App {
             }
             if self.screen() == Screen::Approve
                 && self.pending_approval.is_none()
-                && !self.mcp_approve_inflight
+                && !self.mcp_approve.inflight()
             {
                 self.navigate(Self::normalize_approve_return(self.approve_return));
             }
@@ -1249,6 +1250,7 @@ impl App {
         self.chrome.flash_title = None;
         self.chrome.flash_table = None;
         self.chrome.flash_dismiss_on_enter = false;
+        self.chrome.flash_error = false;
         self.chrome.flash_ticks_left = 45; // ~a few seconds at UI tick rate
     }
 
@@ -1257,6 +1259,7 @@ impl App {
         self.chrome.flash_title = None;
         self.chrome.flash_table = None;
         self.chrome.flash_dismiss_on_enter = false;
+        self.chrome.flash_error = false;
         self.chrome.flash_ticks_left = 0;
     }
 
@@ -1266,12 +1269,15 @@ impl App {
         self.chrome.flash_table = Some(rows);
         self.chrome.flash = None;
         self.chrome.flash_dismiss_on_enter = true;
+        self.chrome.flash_error = false;
         self.chrome.flash_ticks_left = 0;
     }
 
     /// Height of the chrome flash strip (single line or verification table).
     pub fn chrome_flash_height(&self, width: u16) -> u16 {
         use crate::views::approve::verify_table_compact_lines;
+        // A running agent transaction's progress line sits above any toast.
+        let progress = u16::from(self.mcp_approve.inflight());
         if let Some(rows) = &self.chrome.flash_table {
             let title = u16::from(self.chrome.flash_title.is_some());
             let table = verify_table_compact_lines(rows, width.saturating_sub(4)).len() as u16;
@@ -1279,7 +1285,10 @@ impl App {
             title
                 .saturating_add(table)
                 .saturating_add(dismiss)
-                .clamp(1, 14)
+                .saturating_add(progress)
+                .clamp(1, 15)
+        } else if progress == 1 && self.chrome.flash.is_some() {
+            2
         } else {
             1
         }
@@ -1602,62 +1611,6 @@ impl App {
             symbol.clone(),
             supply_human.clone(),
         ))
-    }
-
-    fn begin_mcp_token_launch_deploy(
-        &mut self,
-        proposal_id: String,
-        reply: Option<oneshot::Sender<Result<String, ProviderError>>>,
-        name: String,
-        symbol: String,
-        supply: String,
-    ) {
-        self.pending_mcp_token_launch = Some(PendingMcpTokenLaunch { proposal_id, reply });
-        let chain_id = self.wallet().networks().active().chain_id;
-        let mut view = TokenLaunchView::for_chain(chain_id);
-        view.begin_deploying(name.clone(), symbol.clone(), supply.clone());
-        self.view = View::TokenLaunch(view);
-        self.spawn_job(UiJob::DeployToken {
-            name,
-            symbol,
-            supply,
-        });
-    }
-
-    fn finalize_mcp_token_launch(&mut self, result: &Result<TokenLaunchOutcome, WalletError>) {
-        let Some(pending) = self.pending_mcp_token_launch.take() else {
-            return;
-        };
-        let parent = self.wallet().path().parent().map(|p| p.to_path_buf());
-        match result {
-            Ok(outcome) => {
-                if let Some(dir) = parent.as_deref() {
-                    if let Ok(Some(token)) = McpSessionToken::read(dir) {
-                        let queue = ProposalQueue::new(dir);
-                        let _ = queue.mark_approved(
-                            &pending.proposal_id,
-                            &outcome.tx_hash,
-                            token.as_bytes(),
-                        );
-                    }
-                }
-                if let Some(reply) = pending.reply {
-                    let _ = reply.send(Ok(outcome.tx_hash.clone()));
-                }
-                let flash = format!(
-                    "Launched {} at {}",
-                    outcome.token.symbol, outcome.token.address
-                );
-                self.set_flash(flash);
-            }
-            Err(e) => {
-                let msg = e.user_message();
-                self.reject_queued_proposal(&pending.proposal_id, &msg);
-                if let Some(reply) = pending.reply {
-                    let _ = reply.send(Err(ProviderError::Internal(msg)));
-                }
-            }
-        }
     }
 
     fn expire_stale_approval(&mut self) {
@@ -2246,7 +2199,7 @@ impl App {
             self.quit_confirm = Some(true);
             return;
         }
-        if self.mcp_approve_inflight {
+        if self.mcp_approve_blocks_key(&key) {
             return;
         }
         let approve = matches!(
@@ -2414,24 +2367,11 @@ impl App {
                 }
                 if let ApprovalKind::McpProposal {
                     proposal_id,
-                    source,
                     proposal,
                     ..
                 } = kind
                 {
-                    self.mcp.mark_proposal_executing(&proposal_id);
-                    let fee_override = if let View::Approve(view) = &self.view {
-                        view.adjusted_fee()
-                    } else {
-                        None
-                    };
-                    self.mcp_approve_inflight = true;
-                    self.spawn_job(UiJob::McpQueuedApprove {
-                        proposal_id,
-                        source,
-                        proposal: (*proposal).clone(),
-                        fee_override,
-                    });
+                    self.start_mcp_queued_approve(proposal_id, *proposal);
                     return;
                 }
                 // Non-MCP queued kinds (should not happen today).
@@ -3539,12 +3479,17 @@ impl App {
                 });
             }
         }
-        let tx = self.job_tx.clone();
-        let handle = self.handle.clone();
-        let wallet = self.wallet.clone();
+        let (tx, handle, wallet) = (
+            self.job_tx.clone(),
+            self.handle.clone(),
+            self.wallet.clone(),
+        );
+        let mcp_gate = self.mcp_approve.send_gate(&job);
         std::thread::spawn(move || {
             // Never hold the wallet mutex across RPC / signing awaits — that freezes the
             // TUI on `[busy]` / `(busy)` (seen after unlock → Sentient → Dashboard chrome refresh).
+            // A send waits (off the UI thread) until a running MCP approval has its nonce.
+            mcp_gate.inspect(|stage| crate::jobs::mcp::wait_for_mcp_broadcast(stage));
             let result = match job {
                 UiJob::Unlock { password, mode } => {
                     crate::jobs::refresh::unlock(&wallet, password, mode)
@@ -3797,19 +3742,9 @@ impl App {
                     symbol,
                     supply,
                 } => crate::jobs::send::deploy_token(&wallet, &handle, name, symbol, supply),
-                UiJob::McpQueuedApprove {
-                    proposal_id,
-                    source,
-                    proposal,
-                    fee_override,
-                } => crate::jobs::mcp::mcp_queued_approve(
-                    &wallet,
-                    &handle,
-                    proposal_id,
-                    source,
-                    proposal,
-                    fee_override,
-                ),
+                UiJob::McpQueuedApprove(job) => {
+                    crate::jobs::mcp::mcp_queued_approve(&wallet, &handle, job)
+                }
             };
             // Plain std thread: blocking_send applies backpressure if the UI
             // queue is full; Err means the UI is gone, result is droppable.
@@ -3839,31 +3774,7 @@ impl App {
                     result,
                     proposal,
                     proposal_id,
-                } => {
-                    self.mcp_approve_inflight = false;
-                    match result {
-                        Ok(hash) => {
-                            self.mcp.mark_proposal_decided(&proposal_id);
-                            let ctx = crate::ui_rpc::LpBrewReadCtx::capture(
-                                &self.wallet.lock().unwrap_or_else(|e| e.into_inner()),
-                            );
-                            let flash = ctx.and_then(|c| {
-                                self.handle.block_on(c.mint_success_flash(&proposal, &hash))
-                            });
-                            if let Some((title, rows)) = flash {
-                                self.set_success_flash(title, rows);
-                            } else {
-                                self.set_flash(format!("Queued proposal executed: {hash}"));
-                            }
-                        }
-                        Err(e) => {
-                            self.mcp.clear_inflight_proposal(&proposal_id);
-                            self.set_flash(format!("Queued proposal failed: {}", e.user_message()));
-                        }
-                    }
-                    let back = self.approve_return;
-                    self.navigate(back);
-                }
+                } => self.finish_mcp_queued_approve(result, proposal, proposal_id),
                 UiJobResult::Unlock(r) => {
                     match r {
                         Ok(done) => {

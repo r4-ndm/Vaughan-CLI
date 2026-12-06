@@ -553,6 +553,47 @@ mod tests {
         assert!(rx.try_recv().is_ok(), "must resurface pending proposal");
     }
 
+    /// 943 token-launch double deploy: the card opening clears the in-flight mark, so an
+    /// approved proposal still pending on disk (its job running) must be marked
+    /// executing again or the next poll re-shows it and a second `y` runs it twice.
+    #[tokio::test]
+    async fn approved_proposal_is_not_resurfaced_while_it_runs() {
+        let _guard = MCP_POLL_TEST_LOCK.lock().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::env::set_var("VAUGHAN_MCP_PORT", port.to_string());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut svc = McpService::new(dir.path(), tx);
+        svc.on_unlock(&tokio::runtime::Handle::current());
+        let secret = svc.session_secret().expect("session").as_bytes();
+        ProposalQueue::new(dir.path())
+            .enqueue(sample_proposal("prop_launch"), "test", secret)
+            .expect("enqueue");
+
+        svc.poll_file_queue(false);
+        assert!(rx.try_recv().is_ok(), "first poll surfaces the card");
+        svc.clear_inflight_proposal("prop_launch"); // card on screen
+        svc.mark_proposal_executing("prop_launch"); // user pressed y; job running
+
+        svc.poll_file_queue(false);
+        assert!(
+            rx.try_recv().is_err(),
+            "a running approval must not come back as a new card"
+        );
+
+        svc.mark_proposal_decided("prop_launch"); // job ended
+        svc.poll_file_queue(false);
+        assert!(
+            rx.try_recv().is_err(),
+            "a decided proposal never comes back"
+        );
+    }
+
     #[tokio::test]
     async fn poll_file_queue_skips_decided_proposals() {
         let _guard = MCP_POLL_TEST_LOCK.lock().unwrap();

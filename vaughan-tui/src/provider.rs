@@ -15,7 +15,6 @@ use std::env;
 use std::sync::{Arc, Mutex};
 
 use alloy::primitives::{Address, U256};
-use alloy::providers::Provider;
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -964,7 +963,10 @@ pub fn apply_fee_override(tx: &mut TxParams, fee: &Fee) {
     }
 }
 
-fn apply_estimated_fee_to_evm(evm: &mut EvmTransaction, fee: &Fee) -> Result<(), ProviderError> {
+pub(crate) fn apply_estimated_fee_to_evm(
+    evm: &mut EvmTransaction,
+    fee: &Fee,
+) -> Result<(), ProviderError> {
     use vaughan_core::chains::ChainTransaction;
     use vaughan_core::core::transaction::TransactionService;
 
@@ -1235,178 +1237,12 @@ pub async fn execute_approval_with_fee(
                 }
                 return Ok(outcome.tx_hash);
             }
-            if matches!(proposal.proposal_type, ProposalType::Batch7702 { .. }) {
-                // Ambire self-pay path: dummy draft signature cannot eth_call.
-                // Integrity check = abi-decode execute(txns) then submit_batch (fresh sig).
-                // Fee spike uses the same pinned-gas estimate as submit_batch.
-                let txns = vaughan_aa::decode_execute(&proposal.calldata)
-                    .map_err(ProviderError::Internal)?;
-                if txns.is_empty() {
-                    return Err(ProviderError::Internal(
-                        "batch7702: decoded execute had zero calls".into(),
-                    ));
-                }
-                let signer = wallet.active_signer().map_err(map_wallet_error)?;
-                let adapter = wallet.active_adapter().await.map_err(map_wallet_error)?;
-                let account = signer.address();
-                let chain_id = wallet.networks().active().chain_id;
-                let nonce = vaughan_aa::get_account_nonce(&adapter, account)
-                    .await
-                    .unwrap_or(0);
-                let scw = vaughan_aa::ScwTransaction {
-                    account,
-                    chain_id,
-                    nonce,
-                    txns: txns.clone(),
-                };
-                let placeholder = [0u8; 66];
-                if let Ok((gas_limit, max_fee, _)) =
-                    vaughan_aa::estimate_self_pay_fee(&adapter, &scw, &placeholder, None).await
-                {
-                    let fresh_wei = U256::from(gas_limit).saturating_mul(U256::from(max_fee));
-                    if vaughan_core::core::fee_spike_exceeds_threshold(
-                        proposal.estimated_fee_wei,
-                        fresh_wei,
-                    ) {
-                        return Err(ProviderError::InvalidParams(
-                            "network fee is unverified or increased more than 10% since \
-                             the agent proposal — deny and ask the agent to re-propose"
-                                .into(),
-                        ));
-                    }
-                }
-                let result = vaughan_aa::submit_batch(
-                    &adapter,
-                    &signer,
-                    txns,
-                    vaughan_aa::AMBIRE_IMPLEMENTATION,
-                )
+            // Plan under the caller's borrow (no I/O), then run the slow part. The
+            // TUI's queued-approve job calls the two phases itself so it can drop
+            // the wallet lock in between (see `crate::mcp_execute`).
+            crate::mcp_execute::McpExecutionPlan::new(wallet, proposal_id, proposal, fee_override)?
+                .execute(&|_| {})
                 .await
-                .map_err(map_wallet_error)?;
-                if let Some(parent) = wallet.path().parent() {
-                    if let Ok(Some(token)) = vaughan_core::core::McpSessionToken::read(parent) {
-                        let queue = ProposalQueue::new(parent);
-                        let _ = queue.mark_approved(
-                            proposal_id,
-                            &result.tx_hash.to_string(),
-                            token.as_bytes(),
-                        );
-                    }
-                }
-                return Ok(result.tx_hash.to_string());
-            }
-            if !matches!(
-                proposal.proposal_type,
-                ProposalType::TokenLaunch { .. } | ProposalType::Batch7702 { .. }
-            ) {
-                resimulate_mcp_proposal(wallet, proposal).await?;
-            }
-            let mut evm = apply_proposal(wallet, proposal).map_err(map_wallet_error)?;
-            let is_lp_deploy = matches!(proposal.proposal_type, ProposalType::LpDeployStep { .. });
-            if is_lp_deploy {
-                if let Ok(live) = vaughan_core::core::lp_deploy_wallet_gas_limit(wallet, &evm).await
-                {
-                    evm.gas_limit = Some(live);
-                }
-                if let Some(fee) = fee_override {
-                    apply_estimated_fee_to_evm(&mut evm, fee)?;
-                } else if let Ok(fee) = wallet.estimate_transaction_fee(evm.clone()).await {
-                    apply_estimated_fee_to_evm(&mut evm, &fee)?;
-                } else if proposal.estimated_fee_wei.is_some() {
-                    let prio = wallet
-                        .networks()
-                        .active()
-                        .default_priority_fee_wei
-                        .unwrap_or(10_000_000);
-                    vaughan_core::core::proposal::apply_stamped_fee_to_evm(
-                        &mut evm, proposal, prio,
-                    );
-                }
-            } else if fee_override.is_some() || proposal.estimated_fee_wei.is_some() {
-                if let Some(fee) = fee_override {
-                    apply_estimated_fee_to_evm(&mut evm, fee)?;
-                } else {
-                    let prio = wallet
-                        .networks()
-                        .active()
-                        .default_priority_fee_wei
-                        .unwrap_or(10_000_000);
-                    vaughan_core::core::proposal::apply_stamped_fee_to_evm(
-                        &mut evm, proposal, prio,
-                    );
-                }
-            }
-            if let Ok(fresh_fee) = wallet.estimate_transaction_fee(evm.clone()).await {
-                if let Some(fresh_wei) = fresh_fee.total_wei_evm() {
-                    if vaughan_core::core::fee_spike_exceeds_threshold(
-                        proposal.estimated_fee_wei,
-                        fresh_wei,
-                    ) {
-                        return Err(ProviderError::InvalidParams(
-                            "network fee is unverified or increased more than 10% since \
-                             the agent proposal — deny and ask the agent to re-propose"
-                                .into(),
-                        ));
-                    }
-                }
-            }
-            let receipt = wallet
-                .broadcast(evm, proposal_id)
-                .await
-                .map_err(map_wallet_error)?;
-            let adapter = wallet.active_adapter().await.map_err(map_wallet_error)?;
-            let mined_ok = wait_for_receipt_success(&adapter, &receipt.hash, is_lp_deploy)
-                .await
-                .map_err(|e| {
-                    ProviderError::Internal(format!("receipt check: {}", e.user_message()))
-                })?;
-            if !mined_ok {
-                return Err(ProviderError::InvalidParams(
-                    "transaction reverted on-chain — LP Brew step not applied; \
-                     check gas and token balances, then re-propose"
-                        .into(),
-                ));
-            }
-            let hash = receipt.hash;
-            if let Some(parent) = wallet.path().parent() {
-                if let Ok(Some(token)) = vaughan_core::core::McpSessionToken::read(parent) {
-                    let queue = ProposalQueue::new(parent);
-                    let _ = queue.mark_approved(proposal_id, &hash, token.as_bytes());
-                    if let ProposalType::LpDeployStep { job_id, .. } = &proposal.proposal_type {
-                        if let Err(e) = vaughan_core::core::lp_deploy_advance_after_broadcast(
-                            parent,
-                            wallet,
-                            job_id,
-                            token.as_bytes(),
-                            "mcp",
-                        )
-                        .await
-                        {
-                            tracing::warn!(
-                                target: "vaughan_tui::provider",
-                                error = %e.user_message(),
-                                "LP Brew auto-advance failed after broadcast — retrying after approve fixup"
-                            );
-                            if let Err(e2) = vaughan_core::core::lp_deploy_retry_after_approve(
-                                parent,
-                                wallet,
-                                job_id,
-                                token.as_bytes(),
-                                "mcp",
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    target: "vaughan_tui::provider",
-                                    error = %e2.user_message(),
-                                    "LP Brew retry after approve also failed — mint may need manual re-propose"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(hash)
         }
         ApprovalKind::StealthSweep {
             stealth_address, ..
@@ -1433,84 +1269,6 @@ pub async fn execute_approval_with_fee(
                 .map_err(map_wallet_error)
         }
     }
-}
-
-/// Poll until `hash` is mined; returns whether the receipt status is success.
-async fn wait_for_receipt_success(
-    adapter: &vaughan_core::chains::evm::EvmAdapter,
-    hash: &str,
-    lp_deploy: bool,
-) -> Result<bool, WalletError> {
-    use alloy::primitives::B256;
-    use std::str::FromStr;
-    use std::time::{Duration, Instant};
-
-    let timeout = if lp_deploy {
-        Duration::from_secs(120)
-    } else {
-        Duration::from_secs(90)
-    };
-    let parsed = B256::from_str(hash.trim())
-        .map_err(|_| WalletError::InvalidTransaction("broadcast hash is invalid".into()))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        let receipt = adapter
-            .with_provider(|provider| async move {
-                provider
-                    .get_transaction_receipt(parsed)
-                    .await
-                    .map_err(|e| WalletError::RpcError(e.to_string()))
-            })
-            .await?;
-        if let Some(r) = receipt {
-            return Ok(r.status());
-        }
-        if Instant::now() >= deadline {
-            return Err(WalletError::NetworkError(
-                "timed out waiting for transaction receipt".into(),
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(400)).await;
-    }
-}
-
-/// FR-6.4: re-run `eth_call` at approve time so stale agent simulations cannot
-/// bypass a fresh on-chain check immediately before sign/broadcast.
-async fn resimulate_mcp_proposal(
-    wallet: &WalletState,
-    proposal: &TxProposal,
-) -> Result<(), ProviderError> {
-    let from_str = wallet.active_address().map_err(map_wallet_error)?;
-    let from: Address = from_str
-        .parse()
-        .map_err(|_| ProviderError::Internal("active wallet address is invalid".into()))?;
-    let adapter = wallet.active_adapter().await.map_err(map_wallet_error)?;
-    let to = proposal.to;
-    let value = proposal.value_wei;
-    let data = proposal.calldata.clone();
-    adapter
-        .with_provider(|provider| {
-            let data = data.clone();
-            async move {
-                let tx = alloy::rpc::types::eth::TransactionRequest::default()
-                    .from(from)
-                    .to(to)
-                    .input(data.into())
-                    .value(value);
-                provider
-                    .call(tx)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| WalletError::RpcError(e.to_string()))
-            }
-        })
-        .await
-        .map_err(|e| match e {
-            WalletError::RpcError(msg) => {
-                ProviderError::InvalidParams(format!("simulation reverted: {msg}"))
-            }
-            other => map_wallet_error(other),
-        })
 }
 
 /// Synchronous wrapper for the UI thread: runs [`execute_approval`] via
@@ -1720,7 +1478,7 @@ fn verify_address(address: &str, wallet: &WalletState) -> Result<(), ProviderErr
 /// Only a signer-side cancel (device button, host Esc, PIN abort) is a 4001.
 /// Broadcast failures also say "rejected" ("rejected by the network") and
 /// must not tell the dApp the user declined after they approved on device.
-fn map_wallet_error(e: WalletError) -> ProviderError {
+pub(crate) fn map_wallet_error(e: WalletError) -> ProviderError {
     match &e {
         WalletError::SigningFailed(m) | WalletError::HardwareUnsupported(m)
             if is_signer_cancel(m) =>

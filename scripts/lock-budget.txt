@@ -5,4 +5,3 @@
 # guard whose statement (incl. a whole match / if let) reaches block_on.
 # The rule being frozen here is stated in vaughan-tui/src/app.rs's spawn_job:
 # never hold the wallet mutex across RPC / signing awaits.
-B vaughan-tui/src/jobs/mcp.rs::mcp_queued_approve

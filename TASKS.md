@@ -785,7 +785,43 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       `scripts/anvil_ports.py` in `scripts/audit.sh` (every test anvil goes through
       `test-support/anvil.rs`, no `--port`), and
       `user_chosen_rpc_is_exclusive_on_every_builtin_network` in `networks.rs`.
-- [ ] **P2 (latent, pre-existing): 1 held-lock site left to unwind** (was 8; see
+- [ ] **P1 (pre-existing): MCP fee-spike check is a dead end on noisy fee estimates**
+      (2026-12-06, 943 LP Brew) — the approve path refuses when a fresh estimate is >10%
+      over the proposal's stamped fee. On 943 estimates swing 0.1–6.25 gwei on an idle
+      chain, so LP Brew steps (stamped by the wallet itself) failed 1–2 times each; the
+      error says "ask the agent to re-propose" but there is no agent for auto-enqueued
+      steps, and the card returns with the same stale stamp. Fix: on a rise, re-show the
+      card with the fresh fee for a fresh approval (rule 4) instead of refusing.
+      Also: the card truncates "Deposit ALPHA" to "Deposit ALP…".
+- [x] **LP Brew step 1 queued by `vaughan lp deploy` could never be approved** (2026-12-06,
+      943) — pre-existing: the CLI queued it with `estimated_fee_wei: None`, and the
+      approve-time fee check treats an unverified fee as a spike, so it always refused
+      ("network fee is unverified or increased"). The CLI now stamps the network fee the
+      way `lp_deploy_advance_after_broadcast` does for later steps, and fails early if
+      it can't price the step.
+- [ ] **Small terminal windows hide parts of screens** (user request, 2026-12-06) — hit three
+      times in the 943 check (Send Custom fee row/box, approve card twice incl. the fee).
+      Next small PR after the testnet work: (A) below a minimum size, show one clear
+      "Window too small — make it bigger or press Ctrl − " screen instead of a clipped one;
+      (B, targeted) on approval cards keep Network / Gas / Fee visible first. Per-screen
+      scrolling for the rest later.
+      (C, user idea) a show/hide key for the shortcut chips at the bottom, hidden by
+      default, so every screen gets those lines back for content.
+- [ ] **Approve card clips its detail lines on a short terminal** (2026-12-06, 943) — the LP
+      createPool card cut off Network, Gas and Fee but still showed the footer, so the user
+      could approve without seeing the fee and with no hint that lines were hidden
+      (rule 4). Keep Network/Gas/Fee always visible (or scroll with a "more" marker).
+- [x] **MCP token launch ran twice on one approval** (2026-12-06, 943 testnet check) —
+      pre-existing: the token-launch approve path never marked the proposal executing,
+      and the card clears the in-flight mark when it opens, so while `DeployToken` ran the
+      file-queue poller re-showed the still-pending card; a second `y` deployed ALPHA
+      twice. Before the lock-free approve the UI froze through the deploy, which hid it.
+      It was 5 deploys, not 2: four in the same second from repeated `y` presses, and the
+      queue history recorded only 2 (each approve overwrote the pending launch).
+      Fixed in `app/mcp_inflight.rs` (executing on approve, decided at the end, and a
+      second approve while a launch runs is refused); contract
+      test `approved_proposal_is_not_resurfaced_while_it_runs`.
+- [ ] **P2 (latent, pre-existing): 0 held-lock sites left** (was 8; see
       `scripts/lock-budget.txt`). Pattern used for every fix: copy what the call needs
       under the lock into an owned type in `vaughan-core`, drop the guard, then await;
       the `WalletState` method delegates to the same type so there is one implementation.
@@ -804,11 +840,15 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
             pay + announce in sequence). Anvil-tested (incl. a guard that a bad amount
             sends nothing); **testnet 943 verified 2026-12-06** (stealth pay/scan/sweep,
             speed-up, cancel, Trezor stealth pay).
-      - [ ] `jobs/mcp.rs::mcp_queued_approve` — `execute_approval_with_fee` takes
-            `&mut WalletState` for token launch / Ambire batch / resimulate / broadcast /
-            **wait-until-mined** / LP Brew auto-advance, so the lock is held until the tx
-            mines. Needs the executor split into locked plan + unlocked execute phases —
-            an interface change on a money path; design before code.
+      - [x] `jobs/mcp.rs::mcp_queued_approve` — `vaughan-tui/src/mcp_execute.rs`:
+            `McpExecutionPlan::new` (under the lock, no I/O) + `execute` (unlocked: re-sim,
+            fee-spike check, sign+broadcast via `DetachedSignContext`, receipt wait, LP Brew
+            advance on a `NetworkRpcSnapshot`). Pins wallet + network at approve time; UI
+            returns at once with a progress line on every screen, a red failure flash until
+            Enter, and Send-family jobs wait until the approval has broadcast (nonce
+            safety). Anvil: `mcp_approve_runs_without_the_wallet_lock_and_reports_progress`;
+            **testnet 943 verified 2026-12-06** (transfer, failing transfer, Trezor transfer
+            and ✗ cancel, token launches, full 5-step LP Brew).
       - [ ] **Checker blind spot:** functions taking `&WalletState` from a caller that
             already holds the lock and then `block_on` an RPC are invisible to
             `lock_discipline.py` — e.g. `views/assets.rs` import key, `views/receive.rs` and

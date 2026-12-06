@@ -15,6 +15,7 @@ pub mod approve;
 pub mod assets;
 pub mod bridge;
 pub mod browser;
+mod chrome_flash;
 pub mod dapps;
 pub mod dashboard;
 pub mod dca;
@@ -432,7 +433,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     frame.render_widget(Paragraph::new(brand::logo_banner(logo.width)), logo);
     render_address_under_augha(frame, addr_row, app);
-    render_chrome_flash(frame, flash_row, app);
+    chrome_flash::render_chrome_flash(frame, flash_row, app);
     render_status_strip(frame, status_bar, app, unlocked);
     render_action_footer(frame, footer, app);
     if burn_hint {
@@ -469,48 +470,6 @@ fn render_address_under_augha(frame: &mut Frame, area: Rect, app: &App) {
         brand::colored_address_under_augha(&address, area.width)
     };
     frame.render_widget(Paragraph::new(line), area);
-}
-
-/// Copy / toast line under the address (visible on home and every unlocked screen).
-fn render_chrome_flash(frame: &mut Frame, area: Rect, app: &App) {
-    use crate::views::approve::verify_table_compact_lines;
-
-    let chrome = app.chrome();
-    if chrome.flash_table.is_none() && chrome.flash.is_none() {
-        return;
-    }
-
-    let mut lines: Vec<Line> = Vec::new();
-    if let Some(title) = chrome.flash_title.as_deref() {
-        lines.push(Line::from(Span::styled(
-            title.to_string(),
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )));
-    } else if let Some(msg) = chrome.flash.as_deref() {
-        lines.push(Line::from(Span::styled(
-            msg.to_string(),
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )));
-    }
-    if let Some(rows) = &chrome.flash_table {
-        for line in verify_table_compact_lines(rows, area.width.saturating_sub(2)) {
-            lines.push(line.style(Style::default().fg(Color::Green)));
-        }
-    }
-    if chrome.flash_dismiss_on_enter {
-        lines.push(Line::from(Span::styled(
-            "Enter — OK",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    if lines.is_empty() {
-        return;
-    }
-    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
 }
 
 fn render_status_strip(frame: &mut Frame, area: Rect, app: &App, unlocked: bool) {
