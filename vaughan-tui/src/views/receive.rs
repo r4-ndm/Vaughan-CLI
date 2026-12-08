@@ -31,6 +31,8 @@ enum Stage {
     Shield,
     #[cfg(feature = "railgun")]
     Unshield,
+    #[cfg(feature = "railgun")]
+    ProvingFiles,
 }
 
 pub struct ReceiveView {
@@ -44,6 +46,9 @@ pub struct ReceiveView {
     shield: Option<super::shield_flow::ShieldFlow>,
     #[cfg(feature = "railgun")]
     unshield: Option<super::unshield_flow::UnshieldFlow>,
+    /// Kept while a download runs so `p` can show its progress again.
+    #[cfg(feature = "railgun")]
+    proving: Option<super::proving_files::ProvingFilesView>,
 }
 
 impl Default for ReceiveView {
@@ -59,6 +64,8 @@ impl Default for ReceiveView {
             shield: None,
             #[cfg(feature = "railgun")]
             unshield: None,
+            #[cfg(feature = "railgun")]
+            proving: None,
         }
     }
 }
@@ -103,13 +110,29 @@ impl ReceiveView {
                     brand::render_faded_box(frame, area, Some(brand::fade_line(" Private ")));
                 frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), inner);
             }
+            #[cfg(feature = "railgun")]
+            Stage::ProvingFiles => {
+                let text = self
+                    .proving
+                    .as_ref()
+                    .map(super::proving_files::ProvingFilesView::lines)
+                    .unwrap_or_default();
+                let inner =
+                    brand::render_faded_box(frame, area, Some(brand::fade_line(" Private ")));
+                frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), inner);
+            }
         }
     }
 
     /// Drain background work (RAILGUN scan progress); call every UI tick.
     pub fn poll(&mut self) {
         #[cfg(feature = "railgun")]
-        self.shielded.poll();
+        {
+            self.shielded.poll();
+            if let Some(p) = self.proving.as_mut() {
+                p.poll();
+            }
+        }
     }
 
     /// Feed a background job result to the shield or unshield flow (if open).
@@ -339,6 +362,7 @@ impl ReceiveView {
                         KeyOutcome::Flash("Unshielding is Sepolia-only for now".into())
                     }
                 }
+                KeyCode::Char('p') | KeyCode::Char('P') => self.open_proving_files(wallet),
                 _ => KeyOutcome::NotHandled,
             },
             #[cfg(feature = "railgun")]
@@ -371,7 +395,43 @@ impl ReceiveView {
                     other => other,
                 }
             }
+            #[cfg(feature = "railgun")]
+            Stage::ProvingFiles => {
+                use super::proving_files::Action;
+                let Some(view) = self.proving.as_mut() else {
+                    self.stage = Stage::Shielded;
+                    return KeyOutcome::Consumed;
+                };
+                if view.handle_key(key.code, handle) == Action::Back {
+                    if !view.is_downloading() {
+                        self.proving = None;
+                    }
+                    self.stage = Stage::Shielded;
+                }
+                KeyOutcome::Consumed
+            }
         }
+    }
+
+    /// Open the proving-file screen (spending chains only), reusing a running
+    /// download's view so its progress shows.
+    #[cfg(feature = "railgun")]
+    fn open_proving_files(&mut self, wallet: &WalletState) -> KeyOutcome {
+        let chain_id = wallet.networks().active().chain_id;
+        if !vaughan_railgun::deployment::shield_enabled(chain_id) {
+            return KeyOutcome::Flash("Proving files are only needed on Sepolia for now".into());
+        }
+        if !self.proving.as_ref().is_some_and(|p| p.is_downloading()) {
+            let Some(profile_dir) = wallet.path().parent() else {
+                return KeyOutcome::Flash("No profile directory for proving files".into());
+            };
+            match super::proving_files::ProvingFilesView::open(profile_dir) {
+                Ok(view) => self.proving = Some(view),
+                Err(e) => return KeyOutcome::Flash(e),
+            }
+        }
+        self.stage = Stage::ProvingFiles;
+        KeyOutcome::Consumed
     }
 
     fn scan(&mut self, wallet: &WalletState, handle: &Handle) {
@@ -410,5 +470,60 @@ impl ReceiveView {
             }
             Err(e) => self.status = e.user_message(),
         }
+    }
+}
+
+#[cfg(all(test, feature = "railgun"))]
+mod tests {
+    use super::*;
+
+    fn private_panel(network: &str) -> (tempfile::TempDir, WalletState, ReceiveView) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wallet = WalletState::load(dir.path().join("w.json")).unwrap();
+        wallet.set_active_network(network).unwrap();
+        let view = ReceiveView {
+            stage: Stage::Shielded,
+            ..ReceiveView::default()
+        };
+        (dir, wallet, view)
+    }
+
+    fn press(
+        view: &mut ReceiveView,
+        wallet: &mut WalletState,
+        rt: &tokio::runtime::Runtime,
+        code: KeyCode,
+    ) -> KeyOutcome {
+        view.handle_key(KeyEvent::from(code), wallet, rt.handle(), &EventBus::new())
+    }
+
+    #[test]
+    fn p_opens_proving_files_without_downloading_and_esc_drops_it() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (dir, mut wallet, mut view) = private_panel("sepolia");
+        assert!(matches!(
+            press(&mut view, &mut wallet, &rt, KeyCode::Char('p')),
+            KeyOutcome::Consumed
+        ));
+        assert!(view.stage == Stage::ProvingFiles);
+        let p = view.proving.as_ref().expect("view opened");
+        assert!(!p.is_downloading());
+        // Opening created the private cache dir but fetched no files.
+        let artifacts = dir.path().join("railgun/prover_cache/artifacts");
+        assert!(!artifacts.exists() || artifacts.read_dir().unwrap().next().is_none());
+
+        press(&mut view, &mut wallet, &rt, KeyCode::Esc);
+        assert!(view.stage == Stage::Shielded);
+        assert!(view.proving.is_none());
+    }
+
+    #[test]
+    fn p_is_refused_where_spending_is_off() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_dir, mut wallet, mut view) = private_panel("pulsechain");
+        let out = press(&mut view, &mut wallet, &rt, KeyCode::Char('p'));
+        assert!(matches!(out, KeyOutcome::Flash(m) if m.contains("Sepolia")));
+        assert!(view.proving.is_none());
+        assert!(view.stage == Stage::Shielded);
     }
 }

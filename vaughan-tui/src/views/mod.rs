@@ -28,6 +28,8 @@ pub mod lp;
 pub mod onboarding;
 pub mod placeholder;
 pub mod policy_approval;
+#[cfg(feature = "railgun")]
+pub mod proving_files;
 pub mod receive;
 pub mod send;
 pub mod settings;
