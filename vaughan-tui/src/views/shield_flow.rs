@@ -112,6 +112,14 @@ impl ShieldFlow {
     }
 
     /// Job to spawn after the last result (allowance → estimate → …).
+    /// Hash of the transaction this flow sent, once on the "sent" screen.
+    pub fn sent_hash(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Done(hash) => Some(hash),
+            _ => None,
+        }
+    }
+
     pub fn take_followup(&mut self) -> Option<UiJob> {
         self.followup.take()
     }
@@ -188,8 +196,8 @@ impl ShieldFlow {
                     Line::from(format!("Shield sent: {hash}")),
                     Line::from(""),
                     Line::from(
-                        "Once it confirms, r in the Private panel rescans and shows the \
-                         new balance.",
+                        "Esc back: the Private panel waits for its confirmations, then \
+                         rescans by itself.",
                     ),
                     Line::from("Esc back"),
                 ]);

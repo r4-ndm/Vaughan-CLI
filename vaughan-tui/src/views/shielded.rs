@@ -6,6 +6,8 @@
 //! address is shown on Sepolia only until Vaughan can spend shielded funds.
 //! On mainnets, `f` runs one quick-sync from the public RAILGUN indexer
 //! (opt-in per run: the indexer sees our IP, not our notes).
+//! After a shield or unshield, [`ShieldedPanel::watch`] waits for the
+//! transaction's confirmations with a spinner, then rescans by itself.
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -14,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use alloy::primitives::Address;
+use alloy::primitives::{Address, B256};
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
@@ -23,6 +25,7 @@ use tokio::runtime::Handle;
 use vaughan_core::core::{format_base_units, WalletState};
 use vaughan_railgun::balance::{balances, token_metadata, ShieldedBalances};
 use vaughan_railgun::cache::{self, CacheKey};
+use vaughan_railgun::confirm;
 use vaughan_railgun::deployment;
 use vaughan_railgun::keys::RailgunAccount;
 use vaughan_railgun::quick::{self, Indexer};
@@ -30,9 +33,16 @@ use vaughan_railgun::scan::{self, ScanOptions, ScanProgress, ScanState};
 
 /// Save the cache at most this often while scanning.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(15);
+/// How often [`ShieldedPanel::watch`] checks the transaction and the head.
+const WAIT_POLL: Duration = Duration::from_secs(3);
+/// Stop waiting for a transaction that hasn't confirmed by then.
+const WAIT_LIMIT: Duration = Duration::from_secs(600);
 
 enum Msg {
     Progress(ScanProgress),
+    /// Waiting for a sent transaction: `Some((mined block, confirmations))`,
+    /// block `None` while pending; `None` when the wait is over.
+    Waiting(Option<(Option<u64>, u64)>),
     Balances(ShieldedBalances),
     Token(Address, String, u8),
     Status(String),
@@ -51,6 +61,9 @@ pub struct ShieldedPanel {
     balances: Option<ShieldedBalances>,
     tokens: HashMap<Address, (String, u8)>,
     status: String,
+    waiting: Option<(Option<u64>, u64)>,
+    /// UI ticks seen by [`Self::poll`], for the spinner.
+    tick: u64,
 }
 
 impl Drop for ShieldedPanel {
@@ -67,7 +80,18 @@ impl ShieldedPanel {
 
     /// Start (or resume) a scan for the active account and network.
     pub fn start(&mut self, wallet: &WalletState, handle: &Handle) {
-        self.start_scan(wallet, handle, false);
+        self.start_scan(wallet, handle, false, None);
+    }
+
+    /// Wait until a just-sent shield/unshield `tx` is far enough below the
+    /// head for a scan to include it (spinner + count), then rescan.
+    /// Read-only, like `r`. `x` stops it.
+    pub fn watch(&mut self, wallet: &WalletState, handle: &Handle, tx: B256) {
+        if self.is_scanning() {
+            self.status = "A scan is running; r rescans after it to show your transaction.".into();
+            return;
+        }
+        self.start_scan(wallet, handle, false, Some(tx));
     }
 
     /// Catch up from the public RAILGUN indexer, then finish over RPC.
@@ -76,10 +100,16 @@ impl ShieldedPanel {
             self.status = "No RAILGUN indexer for this network — r scans over RPC.".into();
             return;
         }
-        self.start_scan(wallet, handle, true);
+        self.start_scan(wallet, handle, true, None);
     }
 
-    fn start_scan(&mut self, wallet: &WalletState, handle: &Handle, quick: bool) {
+    fn start_scan(
+        &mut self,
+        wallet: &WalletState,
+        handle: &Handle,
+        quick: bool,
+        wait: Option<B256>,
+    ) {
         if self.is_scanning() {
             return;
         }
@@ -137,6 +167,7 @@ impl ShieldedPanel {
                 &urls,
                 &profile_dir,
                 quick,
+                wait,
                 &stop,
                 &tx,
             );
@@ -150,11 +181,13 @@ impl ShieldedPanel {
 
     /// Drain messages from the background scan (call every UI tick).
     pub fn poll(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
         let Some(rx) = &self.rx else { return };
         let mut done = false;
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 Msg::Progress(p) => self.progress = Some(p),
+                Msg::Waiting(w) => self.waiting = w,
                 Msg::Balances(b) => self.balances = Some(b),
                 Msg::Token(addr, symbol, decimals) => {
                     self.tokens.insert(addr, (symbol, decimals));
@@ -162,6 +195,7 @@ impl ShieldedPanel {
                 Msg::Status(s) => self.status = s,
                 Msg::Done(status) => {
                     self.status = status;
+                    self.waiting = None;
                     done = true;
                 }
             }
@@ -251,6 +285,21 @@ impl ShieldedPanel {
         }
 
         lines.push(Line::from(""));
+        if let Some((block, so_far)) = self.waiting {
+            let spin = crate::jobs::spinner_frame(self.tick);
+            lines.push(Line::from(Span::styled(
+                match block {
+                    None => format!("{spin} Waiting for your transaction to be mined…"),
+                    Some(b) => format!(
+                        "{spin} Waiting for confirmations: {so_far} of {} (block {b}) — \
+                         rescans by itself.",
+                        confirm::needed()
+                    ),
+                },
+                Style::default().fg(Color::Cyan),
+            )));
+            lines.push(Line::from(Span::styled("x stops waiting", dim)));
+        }
         if let Some(p) = self.progress {
             let total = p.target.saturating_sub(p.start).max(1);
             let done = p.scanned_to.saturating_sub(p.start).min(total);
@@ -281,8 +330,8 @@ impl ShieldedPanel {
     }
 }
 
-/// Background thread body: load cache, optionally quick-sync, scan across
-/// RPCs, save, label tokens.
+/// Background thread body: optionally wait for a sent transaction, load
+/// cache, optionally quick-sync, scan across RPCs, save, label tokens.
 #[allow(clippy::too_many_arguments)]
 fn run_scan(
     handle: &Handle,
@@ -291,10 +340,16 @@ fn run_scan(
     urls: &[String],
     profile_dir: &std::path::Path,
     quick: bool,
+    wait: Option<B256>,
     stop: &AtomicBool,
     tx: &mpsc::Sender<Msg>,
 ) {
     let send = |m: Msg| tx.send(m).is_ok();
+    if let Some(sent) = wait {
+        if !wait_until_scannable(handle, urls, sent, stop, &send) {
+            return;
+        }
+    }
     let key = match CacheKey::derive(account) {
         Ok(k) => k,
         Err(e) => {
@@ -400,6 +455,55 @@ fn run_scan(
     }));
 }
 
+/// Poll `sent` and the head until a scan would include it, reporting the
+/// count. False (with a final status) when stopped, timed out, or no RPC.
+fn wait_until_scannable(
+    handle: &Handle,
+    urls: &[String],
+    sent: B256,
+    stop: &AtomicBool,
+    send: &impl Fn(Msg) -> bool,
+) -> bool {
+    let Some(provider) = urls.iter().find_map(|u| scan::connect(u).ok()) else {
+        send(Msg::Done(
+            "No RPC to watch the transaction — r rescans.".into(),
+        ));
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            send(Msg::Done("Stopped waiting — r rescans.".into()));
+            return false;
+        }
+        if started.elapsed() > WAIT_LIMIT {
+            send(Msg::Done(
+                "Not confirmed after 10 minutes — r rescans once it is.".into(),
+            ));
+            return false;
+        }
+        let state = match handle.block_on(confirm::check(&provider, sent)) {
+            Ok(confirm::Wait::Ready) => {
+                send(Msg::Waiting(None));
+                return true;
+            }
+            Ok(confirm::Wait::Confirming { block, so_far }) => Some((Some(block), so_far)),
+            Ok(confirm::Wait::Pending) => Some((None, 0)),
+            // A failed lookup keeps the last state on screen; the next poll retries.
+            Err(_) => None,
+        };
+        if let Some(state) = state {
+            if !send(Msg::Waiting(Some(state))) {
+                return false;
+            }
+        }
+        let until = Instant::now() + WAIT_POLL;
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloy::primitives::U256;
@@ -451,6 +555,54 @@ mod tests {
         panel.chain_id = deployment::SEPOLIA_CHAIN_ID;
         assert_eq!(panel.receive_address(), Some("0zk1test"));
         assert!(text(&panel).contains("0zk1test"));
+    }
+
+    #[test]
+    fn waiting_shows_a_spinner_count_and_clears() {
+        let mut panel = ShieldedPanel::default();
+        panel.chain_id = deployment::SEPOLIA_CHAIN_ID;
+        panel.address = Some("0zk1test".into());
+        let (tx, rx) = mpsc::channel();
+        panel.rx = Some(rx);
+
+        tx.send(Msg::Waiting(Some((None, 0)))).unwrap();
+        panel.poll();
+        let t = text(&panel);
+        assert!(
+            t.contains("Waiting for your transaction to be mined"),
+            "{t}"
+        );
+        assert!(t.contains("x stops waiting"), "{t}");
+
+        tx.send(Msg::Waiting(Some((Some(12_297_339), 3)))).unwrap();
+        panel.poll();
+        let first = text(&panel);
+        assert!(
+            first.contains("Waiting for confirmations: 3 of 6 (block 12297339)"),
+            "{first}"
+        );
+        assert!(first.contains("rescans by itself"), "{first}");
+        // The spinner moves with UI ticks.
+        panel.poll();
+        assert_ne!(text(&panel), first);
+
+        // The wait ends: the spinner goes, the scan's own status shows.
+        tx.send(Msg::Waiting(None)).unwrap();
+        tx.send(Msg::Status("Scanning RAILGUN logs…".into()))
+            .unwrap();
+        panel.poll();
+        let t = text(&panel);
+        assert!(!t.contains("Waiting for"), "{t}");
+        assert!(t.contains("Scanning RAILGUN logs"), "{t}");
+
+        // Stopping mid-wait also clears it.
+        tx.send(Msg::Waiting(Some((None, 0)))).unwrap();
+        tx.send(Msg::Done("Stopped waiting — r rescans.".into()))
+            .unwrap();
+        panel.poll();
+        let t = text(&panel);
+        assert!(!t.contains("Waiting for"), "{t}");
+        assert!(!panel.is_scanning());
     }
 
     #[test]

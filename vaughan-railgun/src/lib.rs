@@ -20,6 +20,8 @@ pub mod balance;
 #[cfg(feature = "enabled")]
 pub mod cache;
 #[cfg(feature = "enabled")]
+pub mod confirm;
+#[cfg(feature = "enabled")]
 pub mod deployment;
 #[cfg(feature = "enabled")]
 pub mod keys;

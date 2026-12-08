@@ -375,35 +375,7 @@ impl ReceiveView {
                 _ => KeyOutcome::NotHandled,
             },
             #[cfg(feature = "railgun")]
-            Stage::Shield => {
-                let Some(flow) = self.shield.as_mut() else {
-                    self.stage = Stage::Shielded;
-                    return KeyOutcome::Consumed;
-                };
-                match flow.handle_key(key, wallet, handle) {
-                    KeyOutcome::Back => {
-                        self.shield = None;
-                        self.stage = Stage::Shielded;
-                        KeyOutcome::Consumed
-                    }
-                    other => other,
-                }
-            }
-            #[cfg(feature = "railgun")]
-            Stage::Unshield => {
-                let Some(flow) = self.unshield.as_mut() else {
-                    self.stage = Stage::Shielded;
-                    return KeyOutcome::Consumed;
-                };
-                match flow.handle_key(key, wallet, handle) {
-                    KeyOutcome::Back => {
-                        self.unshield = None;
-                        self.stage = Stage::Shielded;
-                        KeyOutcome::Consumed
-                    }
-                    other => other,
-                }
-            }
+            Stage::Shield | Stage::Unshield => self.flow_key(key, wallet, handle),
             #[cfg(feature = "railgun")]
             Stage::ProvingFiles => {
                 use proving_files::Action;
@@ -420,6 +392,37 @@ impl ReceiveView {
                 KeyOutcome::Consumed
             }
         }
+    }
+
+    /// Keys for the open shield or unshield flow. Leaving a "sent" screen
+    /// hands the transaction to the Private panel, which waits for its
+    /// confirmations and then rescans by itself.
+    #[cfg(feature = "railgun")]
+    fn flow_key(&mut self, key: KeyEvent, wallet: &mut WalletState, handle: &Handle) -> KeyOutcome {
+        let (outcome, sent) = match (self.shield.as_mut(), self.unshield.as_mut()) {
+            (Some(flow), _) if self.stage == Stage::Shield => (
+                flow.handle_key(key, wallet, handle),
+                flow.sent_hash().map(str::to_owned),
+            ),
+            (_, Some(flow)) if self.stage == Stage::Unshield => (
+                flow.handle_key(key, wallet, handle),
+                flow.sent_hash().map(str::to_owned),
+            ),
+            _ => {
+                self.stage = Stage::Shielded;
+                return KeyOutcome::Consumed;
+            }
+        };
+        if !matches!(outcome, KeyOutcome::Back) {
+            return outcome;
+        }
+        self.shield = None;
+        self.unshield = None;
+        self.stage = Stage::Shielded;
+        if let Some(tx) = sent.and_then(|h| h.parse().ok()) {
+            self.shielded.watch(wallet, handle, tx);
+        }
+        KeyOutcome::Consumed
     }
 
     /// Open the proving-file screen (spending chains only), reusing a running
