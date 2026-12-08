@@ -720,7 +720,13 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [x] B2. TUI consent + prefetch (2026-12-08): `p` in the Private panel (Sepolia only) opens `views/proving_files.rs`: shows how many of the 6 common sizes are on disk, names the gateways and what they see, and downloads only on Enter (consent per download, never remembered). Progress runs on a background thread; Esc leaves it running and `p` shows it again. Interrupted downloads leave nothing half-written (upstream hash-checks, then writes atomically)
   - [x] C. Proven ERC-20 unshield (code, 2026-12-08): `vaughan-railgun::unshield` (`circuit_size`, `check_unshield_call`, `prove_unshield`, `unshield_fee_bps`) + `UiJob::ProveUnshield` + reworked `UnshieldFlow` (preview with fee/received/linkage → consent if file missing → prove job → gas → approve). Single proof, ERC-20 only (form prefills WETH); RelayAdapt native unwrap and multi-proof refused for now. Real proof passes the calldata check (ignored live test). Details: decision doc → "Phase 3: proven unshield"
     - [ ] Later: decrypt change notes back to confirm they pay us; RelayAdapt native unwrap; multi-proof unshields
-  - [ ] D. Live Sepolia run with the user: shield → rescan → unshield → rescan (also Gate 2 evidence)
+  - [x] D. Live Sepolia run with the user (2026-12-08), wallet `0x3c3d…51f3`: shield 0.01 ETH via RelayAdapt (`0x95bb0e2b…67df`, block 12297045) → rescan showed 0.009975 WETH private → prefetch 6/6 → unshield 0.005 WETH to self (`0x0418ad19…5f85`, block 12297132): 0.0049875 WETH to the wallet, 0.0000125 to RAILGUN's treasury, Nullified/Unshield/Transact events → rescan showed the 0.004975 change note (decrypted with our viewing key, so the change paid us). Gas ≈ 0.00000007 ETH
+    - [x] Bug found and fixed: RAILGUN stages other than the panel and shield allowed footer shortcuts, and the app checks that *after* the key, so `p` also opened LP and `u` would have opened HEX (typing a recipient would have navigated too). All four RAILGUN stages now keep their letters; test follows the app's order
+    - [ ] Humanizer warns "not the RAILGUN contract" for the known RelayAdapt (every native shield); warn only for addresses that are neither proxy nor RelayAdapt
+    - [ ] Private panel: say when a recent shield is waiting for the scan's 6 confirmations instead of only "No shielded tokens found"
+    - [ ] Proving-files screen: "on disk" count updates only when the whole download ends
+    - [ ] Approve cards: a non-zero fee below display precision shows "0 ETH"; show "< 0.000001"
+    - [ ] Humanizer RAILGUN rows show raw token units (e.g. `5000000000000000 0xfff9…`); use known decimals/symbol
 - [ ] Phase 4: Waku broadcasters — separate go/no-go
 
 ## Later — DeFi AI king / Coinbase compete (deferred)

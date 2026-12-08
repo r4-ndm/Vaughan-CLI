@@ -260,8 +260,14 @@ impl ReceiveView {
     }
 
     pub fn allows_footer_shortcuts(&self) -> bool {
+        // Every RAILGUN stage uses letters itself (panel keys, form fields).
+        // The app asks this *after* handling the key, so a stage entered by
+        // that key (`u`, `p`) must be listed too or the key also navigates.
         #[cfg(feature = "railgun")]
-        if matches!(self.stage, Stage::Shielded | Stage::Shield) {
+        if matches!(
+            self.stage,
+            Stage::Shielded | Stage::Shield | Stage::Unshield | Stage::ProvingFiles
+        ) {
             return false;
         }
         true
@@ -528,5 +534,32 @@ mod tests {
         assert!(matches!(out, KeyOutcome::Flash(m) if m.contains("Sepolia")));
         assert!(view.proving.is_none());
         assert!(view.stage == Stage::Shielded);
+    }
+
+    /// The app runs a key as a footer shortcut too when the view allows them
+    /// *after* handling it. Keys that open a RAILGUN stage, and letters typed
+    /// inside one, must not also navigate (`p` → LP, `u` → HEX).
+    #[test]
+    fn railgun_stages_keep_their_letters_from_footer_shortcuts() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_dir, mut wallet, mut view) = private_panel("sepolia");
+        assert!(!view.allows_footer_shortcuts());
+        for (open, stage) in [('p', Stage::ProvingFiles), ('u', Stage::Unshield)] {
+            press(&mut view, &mut wallet, &rt, KeyCode::Char(open));
+            assert!(view.stage == stage, "{open}");
+            assert!(!view.allows_footer_shortcuts(), "{open}");
+            // Typing into the stage stays in it.
+            press(&mut view, &mut wallet, &rt, KeyCode::Char('a'));
+            assert!(!view.allows_footer_shortcuts(), "{open} then a");
+            press(&mut view, &mut wallet, &rt, KeyCode::Esc);
+            if view.stage != Stage::Shielded {
+                press(&mut view, &mut wallet, &rt, KeyCode::Esc);
+            }
+            assert!(view.stage == Stage::Shielded, "{open} esc");
+        }
+        // The plain Receive screen still allows them.
+        press(&mut view, &mut wallet, &rt, KeyCode::Esc);
+        assert!(view.stage == Stage::Address);
+        assert!(view.allows_footer_shortcuts());
     }
 }
