@@ -628,9 +628,25 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
 
 > Un-parked 2026-10-02: upstream `triamazikamno/railgun-rust` (MIT) matches the
 > official engine's derivation, so no from-scratch rewrite is needed. Pinned
-> git dependency, opt-in `railgun` feature, only in `vaughan-railgun`. Not on
-> PulseChain; Sepolia first. Full record: `docs/decisions/railgun-go-no-go.md`.
+> git dependency, opt-in `railgun` feature, only in `vaughan-railgun`. Sepolia
+> first; PulseChain view-only (forked Ethereum copy). Full record: `docs/decisions/railgun-go-no-go.md`.
 > **Release blocker:** `wasmer-compiler-singlepass` is BUSL-1.1 (see doc).
+
+#### RAILGUN strategy — best wallet for whichever pool wins (agreed 2026-12-08)
+
+> Not deploying our own pool (official contracts `UNLICENSED`, empty anonymity
+> set, relayer = custodial + legal exposure). Not competing with Liberty Swap;
+> making Vaughan work with whatever pool wins. Findings: go/no-go doc → "PulseChain (forked copy)".
+
+- [ ] 1. Finish Phase 3 (private send / unshield) on chains with real users (Ethereum, Arbitrum, …) — see Phase 3 below
+- [ ] 2. Liberty Swap Private Mode works from a Vaughan Ethereum RAILGUN balance (private transfer to their routing address) — confirm end to end once Phase 3 sends
+- [ ] 3. PulseChain view-only (branch `railgun/pulsechain-readonly`)
+  - [x] 369 deployment entry (forked Ethereum proxy, pre-fork RelayAdapt, no 7702); humanizer labels; TUI note (no Railway pointer); tests
+  - [x] Live full scan of 369 (`live_pulsechain_full_scan`, ignored test; 2026-12-08: deployment → head in ~23 s release build via `rpc.pulsechain.com`, newest RAILGUN log 17 232 677, i.e. none after the fork)
+  - [ ] Opt-in quick-sync for 369 from Ethereum's indexer, capped at the fork block (pre-fork history is identical), RPC tail after
+  - [ ] Before any 369 shield: governance audit (forked RAIL upgrade power), no-anonymity-set warning, ABI check vs 2023 contracts on an Anvil fork, label `0xC02a…` as wrapped PLS
+  - [ ] Watch for a native PulseChain RAILGUN launch (Liberty Swap roadmap: "in development", no date)
+- [ ] 4. Liberty Swap integration (quotes / routes in the TUI) — normal API client, after 1–2
 
 #### Phase 0 — groundwork (branch `railgun/phase-0`)
 
