@@ -14,14 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use alloy::primitives::utils::format_units;
 use alloy::primitives::Address;
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
 use tokio::runtime::Handle;
-use vaughan_core::core::WalletState;
+use vaughan_core::core::{format_base_units, WalletState};
 use vaughan_railgun::balance::{balances, token_metadata, ShieldedBalances};
 use vaughan_railgun::cache::{self, CacheKey};
 use vaughan_railgun::deployment;
@@ -238,7 +237,8 @@ impl ShieldedPanel {
                     let text = match self.tokens.get(&t.token) {
                         Some((symbol, decimals)) => format!(
                             "{} {symbol}",
-                            format_units(t.amount, *decimals).unwrap_or_else(|_| "?".into())
+                            // Exact, without trailing zeros (no rounding: dust stays visible).
+                            format_base_units(&t.amount.to_string(), *decimals)
                         ),
                         None => format!("{} (raw) {:#x}", t.amount, t.token),
                     };
@@ -457,6 +457,8 @@ mod tests {
     fn formats_known_tokens_and_raw_fallback() {
         let usdc = Address::repeat_byte(1);
         let other = Address::repeat_byte(2);
+        let weth = Address::repeat_byte(3);
+        let dust = Address::repeat_byte(4);
         let mut panel = ShieldedPanel::default();
         panel.chain_id = deployment::SEPOLIA_CHAIN_ID;
         panel.address = Some("0zk1test".into());
@@ -472,12 +474,28 @@ mod tests {
                     amount: U256::from(7),
                     notes: 1,
                 },
+                TokenBalance {
+                    token: weth,
+                    amount: U256::from(4_975_000_000_000_000u64),
+                    notes: 1,
+                },
+                TokenBalance {
+                    token: dust,
+                    amount: U256::from(1u8),
+                    notes: 1,
+                },
             ],
             other_notes: 1,
         });
         panel.tokens.insert(usdc, ("USDC".into(), 6));
+        panel.tokens.insert(weth, ("WETH".into(), 18));
+        panel.tokens.insert(dust, ("DUST".into(), 18));
         let t = text(&panel);
-        assert!(t.contains("1.500000 USDC"), "{t}");
+        assert!(t.contains("  1.5 USDC"), "{t}");
+        // The live Sepolia change note: no trailing zeros.
+        assert!(t.contains("  0.004975 WETH\n"), "{t}");
+        // One wei is shown exactly, not rounded to zero.
+        assert!(t.contains("  0.000000000000000001 DUST"), "{t}");
         assert!(t.contains("7 (raw)"));
         assert!(t.contains("1 NFT note"));
         assert!(t.contains("POI"));
