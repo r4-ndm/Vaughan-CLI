@@ -8,7 +8,7 @@
 ## TL;DR
 
 - Source: upstream [`triamazikamno/railgun-rust`](https://github.com/triamazikamno/railgun-rust)
-  (MIT), pinned to commit `b61fca7e2476dc3e5f89463fcef97f53661890e6` as a git
+  (MIT), pinned (originally `b61fca7e…`, now `f5b18218b59f040b611ff6fe7bc14fd34423c412`, 2026-12-08) as a git
   dependency. No code is copied into Vaughan (CLAUDE.md engineering rule 5).
 - Isolation: only `vaughan-railgun` depends on it, and only with its `enabled`
   feature. Frontends expose that as `railgun` (`vaughan-tui`, `vaughan-cli`).
@@ -207,7 +207,7 @@ Not integrated. Before Vaughan adds it (even view-only):
 | Malicious / broken upstream update | Exact `rev` pin + `Cargo.lock`; bump procedure below |
 | Upstream disappears | Lockfile pin; fork fallback is a one-line `Cargo.toml` change |
 | Seed / spending-key leakage | Seed only via a zeroizing `with_hd_seed` closure in `vaughan-core`; zeroize newtypes, no `Debug`; nothing persisted except an encrypted cache. **Residual:** upstream `WalletKeys` doesn't zeroize (upstream PR; fork trigger if refused) |
-| Cached native code (`wasm_module_cache.rs` `unsafe` `Module::deserialize`) | Phase 3: cache only under Vaughan's private data dir with owner-only permissions, or disable the cache. Never a shared/temp dir |
+| Cached native code (`wasm_module_cache.rs` `unsafe` `Module::deserialize`) | Since pin `f5b1821` upstream only loads a cached module whose HMAC-SHA256 tag verifies under a caller-supplied `WasmModuleCacheKey`; without a key nothing is cached and each proof compiles in memory (≤ ~3 s, see Licences). Phase 3 default: no key. A key, if ever added, must not be stored in or derivable from the profile dir |
 | Tampered proving artifacts | railgun-rust `trustless-artifacts` hash verification; pin hashes in Vaughan |
 | Lying RPC | Phase 1 balance is display-only; Phase 3 verifies Merkle roots on-chain before any spend |
 | RPC without history returns empty logs | Deployment-block history probe before every scan; next RPC tried |
@@ -215,7 +215,7 @@ Not integrated. Before Vaughan adds it (even view-only):
 | Third parties (RPC, squid, POI, IPFS) see metadata | Squid opt-in per scan. The indexer sees your IP and when you sync, not which notes are yours (pages are public, decrypted locally); the RPC sees the same for the tail. No telemetry |
 | Funds stuck before unshield exists | Mainnet shield and mainnet 0zk receive address hidden until Gate 3; recovery = same mnemonic in Railway wallet |
 | Shield calldata (dApp / agent) pays someone else's 0zk wallet | Approval card decrypts each note with the active wallet's viewing key and recomputes `npk = poseidon(mpk, random)` (`vaughan-railgun::verify`); "your RAILGUN wallet (verified)" only on a match, warning otherwise |
-| Phantom shield note: random encrypted to us, `npk` from another key | Card check above rejects it; `ScanState::apply` drops any note whose `npk` doesn't recompute (upstream `scan_shield_commitment` keeps them; fix in `docs/railgun-upstream/07-shield-npk-check.patch`). Cache format v2 forces a rescan of pre-fix caches |
+| Phantom shield note: random encrypted to us, `npk` from another key | Card check above rejects it; `ScanState::apply` drops any note whose `npk` doesn't recompute (upstream `scan_shield_commitment` also rejects them since `e9a0e74`, included from pin `f5b1821`; Vaughan's own filter stays as defence in depth). Cache format v2 forces a rescan of pre-fix caches |
 | Hidden protocol fee | Contract basis-points fee shown on every shield/unshield card |
 | Licence (Singlepass BUSL) | Release blocked until removed (see Licences) |
 
