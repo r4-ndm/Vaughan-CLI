@@ -20,7 +20,9 @@
 - Supported: Ethereum 1, BNB 56, Polygon 137, Arbitrum 42161, plus Ethereum
   Sepolia 11155111 for testnet-first work. PulseChain 369 is **view-only**: no
   RAILGUN deployment of its own, but a frozen copy of Ethereum's from the
-  May 2023 fork (see "PulseChain (forked copy)").
+  May 2023 fork (see "PulseChain (forked copy)"). A separate RAILGUN-style
+  deployment appeared on 2026-10-01 (operator unknown, single-key control);
+  not integrated (see "PulseChain: new RAILGUN-style deployment").
 
 ## Phase 0 verification (2026-10-02)
 
@@ -148,6 +150,48 @@ contracts are `UNLICENSED` (no right to redeploy), a new pool has no
 anonymity set, and running relayers is a custodial, legally exposed business.
 Strategy: be the best wallet for whichever pool wins (TASKS.md → "RAILGUN
 strategy").
+
+## PulseChain: new RAILGUN-style deployment (found 2026-12-08)
+
+Separate from the forked copy above. Found by asking the PulseChain explorer
+(`api.scan.pulsechain.com`, Etherscan-style `getLogs` by `topic0`) for the
+current RAILGUN event signatures from **any** contract after the fork. Free
+PulseChain RPCs refuse address-less `eth_getLogs` (PublicNode) or time out.
+
+Who deployed it is **unknown**: nothing verified on-chain names an operator.
+Reports say Liberty Swap plans its own contracts, and their roadmap lists "native
+RAILGUN deployment on PulseChain" as in development; this fits, but is not proof.
+
+| Item | Finding |
+|---|---|
+| Proxy | `0xed2d18633b2d3c3ab05a23e18c9b4387c8e32567`, created 2026-10-01 01:10 UTC (block 27 682 079, tx `0xbce86511…09ac`). Not RAILGUN's `PausableUpgradableProxy` (different bytecode); EIP-1967 admin slot set. Unverified |
+| Implementation | `0x2b77fb7c9a3c65ecc752f6cf996936de8a227cab`, 23 978 bytes (Ethereum's current RAILGUN implementation: 23 981). Unverified |
+| Proxy admin | `0x2e21a49db08181cf233b6ad55a9a1794cf3db209`, `owner()` = the deployer |
+| Deployer = `owner()` = `treasury()` | EOA `0x771a6f6Ebe92fE647E657B8cEfc58fAAf1778a65`: ~3 000 txs on PulseChain since 2024-08, earlier test contracts (`test999`, `test2`, `test3`) |
+| Verification keys | Loaded by the owner via `setVerificationKey` on 2026-10-01; `getVerificationKey(1,2)` is byte-identical to the official RAILGUN key (checked against the forked proxy) |
+| Fees | `shieldFee()` = `unshieldFee()` = 50 bp (official RAILGUN: 25) |
+| Activity | One test on 2026-10-01: owner wraps PLS to WPLS (`0xA1077a…`), shields (block 27 688 160); a freshly funded EOA `0xc134A61A…A102` sends `transact` with an unshield (block 27 688 486). `nextLeafIndex()` = 2. Nothing since (checked to block ~28 256 000) |
+
+What it means for Vaughan:
+
+- **Compatible on paper.** Same event signatures and verification keys as
+  official RAILGUN, so the existing scanner and the railgun-rust prover should
+  work through a new `deployment` entry. Its history starts at 27 682 079, so the
+  pre-fork fields (`v2_start_block`, `legacy_shield_block`) need care: check how
+  the scanner treats a deployment that has no legacy history.
+- **Single-key trust.** One EOA can upgrade the implementation and replace the
+  verification keys. Either power can drain the pool (new keys can accept forged
+  proofs). Stronger than the forked copy's governance risk.
+- **No anonymity set** (2 notes, both the deployer's test).
+
+Not integrated. Before Vaughan adds it (even view-only):
+
+1. Operator announced, with source verified on the explorer and matching
+   official RAILGUN apart from documented changes (e.g. fees).
+2. Upgrades and `setVerificationKey` behind a multisig and/or timelock, not one EOA.
+3. Verification keys re-checked against official artifacts for every circuit
+   Vaughan uses.
+4. The card shows the 50 bp fees, and the panel warns while the pool is tiny.
 
 ## Threat model
 
