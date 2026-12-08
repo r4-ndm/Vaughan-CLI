@@ -22,6 +22,7 @@ use alloy::primitives::{Address, FixedBytes, U256};
 use alloy::providers::Provider;
 use alloy::sol;
 use broadcaster_core::utxo::Utxo;
+use merkletree::tree::MerkleForest;
 use railgun_wallet::keys::WalletKeys;
 pub use railgun_wallet::tx::{
     max_send_spendable, max_unshield_spendable, unshield_selection_info, TransactionBuilder,
@@ -55,6 +56,42 @@ pub async fn verify_merkle_root<P: Provider>(
         .await
         .map_err(|e| WalletError::RpcError(format!("RAILGUN Merkle root verification: {e}")))?;
     Ok(result)
+}
+
+/// Check that our scanned commitment tree `tree_number` matches the chain, and
+/// return its root.
+///
+/// The root computed from scanned logs must appear in the contract's root
+/// history. A scan ends on a block boundary, after every insertion in that
+/// block, so an honest scan always yields a root the contract recorded. A
+/// missing or altered log from the RPC gives a root it never recorded, and a
+/// proof built on that tree is refused here rather than failing on-chain.
+///
+/// # Errors
+/// `InvalidTransaction` when the tree is empty or its root is unknown on-chain;
+/// `RpcError` when the check itself fails.
+pub async fn verify_forest_root<P: Provider>(
+    provider: &P,
+    deployment: &RailgunDeployment,
+    forest: &MerkleForest,
+    tree_number: u32,
+) -> Result<U256, WalletError> {
+    let root = forest
+        .computed_roots()
+        .get(&tree_number)
+        .copied()
+        .ok_or_else(|| {
+            WalletError::InvalidTransaction(format!(
+                "RAILGUN tree {tree_number} hasn't been scanned"
+            ))
+        })?;
+    if !verify_merkle_root(provider, deployment, tree_number, root.to_be_bytes()).await? {
+        return Err(WalletError::InvalidTransaction(format!(
+            "RAILGUN tree {tree_number}: scanned root {root:#x} isn't in the contract's root \
+             history; rescan, or try another RPC"
+        )));
+    }
+    Ok(root)
 }
 
 /// Ensure and return the private directory used for storing local zk-SNARK prover

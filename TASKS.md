@@ -713,6 +713,12 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [x] Send patch 01 upstream: [triamazikamno/railgun-rust#5](https://github.com/triamazikamno/railgun-rust/pull/5) (2026-12-08, from fork `r4-ndm/railgun-rust` branch `optional-singlepass`)
   - [ ] After #5 merges (or via the fork): bump the pin and set `default-features = false` on `railgun-wallet`
   - [x] Rebase patches 02 / 03 onto upstream `main` and send: [railgun-rust#6](https://github.com/triamazikamno/railgun-rust/pull/6) (2026-12-08; 07 superseded upstream by `e9a0e74`)
+  - Unshield plan (2026-12-08): self-sent unshield needs no POI (the contract's `transact(Transaction[])` takes none; POI is checked off-chain by broadcasters / official wallets). Caveat: Railway may flag the change note "POI missing" after a restore until it generates one
+  - [x] A. Commitment Merkle forest (2026-12-08): `ScanState` keeps every commitment from the same logs (RPC: upstream `apply_commitment_updates_from_logs`; quick-sync: page rows via upstream preimage hashes); cache format v3 stores it (v2 forces a rescan); `verify_forest_root` checks the scanned root against the contract's root history. Tests: other wallets' leaves kept, quick-sync forest == RPC forest, cache round trip, v2 refused. Live: Sepolia tree 0 (13 720 leaves) and PulseChain forked tree 0 (10 883 leaves, = its `merkleRoot()`) roots verified on-chain
+  - [ ] Forest is stored per wallet cache (duplicated across HD wallets): share one per chain before mainnet-sized trees
+  - [ ] B. Prover: upstream `ProverService` with `ArtifactSource` in `prover_cache_dir` (0700), no module-cache key; artifacts from IPFS gateways (hash-verified) — new network destination, **ask the user** before enabling
+  - [ ] C. Proven ERC-20 unshield: `with_hd_seed` → `SpendingAccount` → `verify_forest_root` → upstream `build_unshield_plan` (proves locally) → drop keys → existing approval card → sign + broadcast (self-broadcast linkage warning). Native unwrap via RelayAdapt after
+  - [ ] D. Live Sepolia run with the user: shield → rescan → unshield → rescan (also Gate 2 evidence)
 - [ ] Phase 4: Waku broadcasters — separate go/no-go
 
 ## Later — DeFi AI king / Coinbase compete (deferred)

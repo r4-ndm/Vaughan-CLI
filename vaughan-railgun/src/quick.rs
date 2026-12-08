@@ -10,6 +10,7 @@
 use std::ops::ControlFlow;
 
 use merkletree::quick::{QuickSyncClient, DEFAULT_PAGE_SIZE};
+use merkletree::tree::MerkleTreeUpdate;
 use railgun_wallet::scan::{
     parse_indexed_wallet_delta, IndexedLegacyEncryptedCommitmentInput,
     IndexedLegacyGeneratedCommitmentInput, IndexedNullifierInput, IndexedShieldCommitmentInput,
@@ -210,6 +211,34 @@ fn stream_checkpoint(page_size: usize, to: u64, blocks: impl ExactSizeIterator<I
 }
 
 impl Page {
+    /// Every commitment in this page as a tree leaf, so quick-sync builds the
+    /// same Merkle forest an RPC scan of the same blocks would.
+    fn commitment_updates(&self) -> impl Iterator<Item = MerkleTreeUpdate> + '_ {
+        let leaf = |tree_number, tree_position, hash| MerkleTreeUpdate {
+            tree_number,
+            tree_position,
+            hash,
+        };
+        self.transact
+            .iter()
+            .map(move |r| leaf(r.tree_number, r.tree_position, r.hash))
+            .chain(
+                self.shield
+                    .iter()
+                    .map(move |r| leaf(r.tree_number, r.tree_position, r.preimage.hash())),
+            )
+            .chain(
+                self.legacy_encrypted
+                    .iter()
+                    .map(move |r| leaf(r.tree_number, r.tree_position, r.hash)),
+            )
+            .chain(
+                self.legacy_generated
+                    .iter()
+                    .map(move |r| leaf(r.tree_number, r.tree_position, r.preimage.hash())),
+            )
+    }
+
     /// Newest block with any row in this page.
     fn last_row_block(&self) -> Option<u64> {
         let blocks = self
@@ -268,6 +297,10 @@ pub async fn quick_sync<S: PageSource>(
                 "incomplete page for blocks {from}..={to}"
             )));
         }
+        state
+            .forest
+            .insert_updates(page.commitment_updates())
+            .map_err(|e| indexer_error(format!("commitment tree: {e}")))?;
         let delta = parse_indexed_wallet_delta(
             &page.transact,
             &page.shield,
@@ -425,6 +458,69 @@ mod tests {
         assert_eq!(state.next_block(), start + 21);
         assert_eq!(state.last_log_block, Some(start + 13));
         assert_eq!(seen.last(), Some(&(start + 20)));
+    }
+
+    /// Indexer rows and RPC logs for the same shields give the same forest,
+    /// other wallets' commitments included.
+    #[tokio::test]
+    async fn builds_the_same_forest_as_an_rpc_scan() {
+        use alloy::sol_types::SolEvent;
+        use broadcaster_core::contracts::railgun::Shield;
+        use merkletree::tree::MerkleForest;
+
+        use crate::scan::tests::rpc_log;
+
+        let me = account(0);
+        let other = account(1);
+        let deployment = for_chain(SEPOLIA_CHAIN_ID).unwrap();
+        let start = deployment.deployment_block;
+        // One request per shield (each draws a fresh random), seen both ways.
+        let mut rows = Vec::new();
+        let mut logs = Vec::new();
+        for (position, (to, value)) in [(&me, 9u64), (&other, 5)].into_iter().enumerate() {
+            let keys = to.viewing().scan_keys();
+            let request = build_shield_request(
+                keys.master_public_key,
+                &keys.viewing_public_key,
+                TokenData::erc20(TOKEN),
+                U120::from(value),
+                &[7u8; 32],
+            )
+            .unwrap();
+            let block = start + 10 + position as u64;
+            rows.push(IndexedShieldCommitmentInput {
+                tree_number: 0,
+                tree_position: position as u64,
+                preimage: request.preimage.clone(),
+                shield_ciphertext: request.ciphertext.clone(),
+                source: source(block),
+            });
+            let event = Shield {
+                treeNumber: U256::ZERO,
+                startPosition: U256::from(position),
+                commitments: vec![request.preimage],
+                shieldCiphertext: vec![request.ciphertext],
+                fees: vec![U256::ZERO],
+            };
+            logs.push(rpc_log(event.encode_log_data(), block));
+        }
+
+        let mut state = ScanState::new(&deployment);
+        quick_sync(
+            &fake(start + 20, 100, rows),
+            1_000,
+            &deployment,
+            &me,
+            &mut state,
+            |_, _| ControlFlow::Continue(()),
+        )
+        .await
+        .unwrap();
+
+        let mut rpc = MerkleForest::new();
+        rpc.apply_commitment_updates_from_logs(&logs).unwrap();
+        assert_eq!(state.forest().leaf_count(), 2);
+        assert_eq!(state.forest().computed_roots(), rpc.computed_roots());
     }
 
     #[tokio::test]
