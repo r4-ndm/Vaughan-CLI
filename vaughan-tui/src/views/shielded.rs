@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use alloy::primitives::{Address, B256};
 use ratatui::{
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 use tokio::runtime::Handle;
@@ -285,21 +285,29 @@ impl ShieldedPanel {
         }
 
         lines.push(Line::from(""));
-        if let Some((block, so_far)) = self.waiting {
-            let spin = crate::jobs::spinner_frame(self.tick);
-            lines.push(Line::from(Span::styled(
-                match block {
-                    None => format!("{spin} Waiting for your transaction to be mined…"),
-                    Some(b) => format!(
-                        "{spin} Waiting for confirmations: {so_far} of {} (block {b}) — \
-                         rescans by itself.",
-                        confirm::needed()
-                    ),
-                },
-                Style::default().fg(Color::Cyan),
-            )));
-            lines.push(Line::from(Span::styled("x stops waiting", dim)));
+        if let Some(waiting) = self.waiting {
+            // While waiting, the old scan's progress and status are noise
+            // that hid the spinner (found live), so only the wait shows.
+            lines.extend(self.waiting_lines(waiting));
+        } else {
+            self.scan_lines(&mut lines);
         }
+        if quick::is_available(self.chain_id) {
+            lines.push(Line::from(Span::styled(
+                "f quick-sync downloads all RAILGUN history from the public indexer \
+                 (it sees your IP, not your notes).",
+                dim,
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            "Shows what the RPC/indexer returned; spendability (POI) isn't checked yet.",
+            dim,
+        )));
+        lines
+    }
+
+    /// Scan progress and the latest status message.
+    fn scan_lines(&self, lines: &mut Vec<Line<'static>>) {
         if let Some(p) = self.progress {
             let total = p.target.saturating_sub(p.start).max(1);
             let done = p.scanned_to.saturating_sub(p.start).min(total);
@@ -315,18 +323,42 @@ impl ShieldedPanel {
                 Style::default().fg(Color::Yellow),
             )));
         }
-        if quick::is_available(self.chain_id) {
-            lines.push(Line::from(Span::styled(
-                "f quick-sync downloads all RAILGUN history from the public indexer \
-                 (it sees your IP, not your notes).",
-                dim,
-            )));
-        }
-        lines.push(Line::from(Span::styled(
-            "Shows what the RPC/indexer returned; spendability (POI) isn't checked yet.",
-            dim,
-        )));
-        lines
+    }
+
+    /// The confirmations wait: bold, with a bar that fills per confirmation,
+    /// so it's noticed at a glance.
+    fn waiting_lines(&self, (block, so_far): (Option<u64>, u64)) -> Vec<Line<'static>> {
+        let spin = crate::jobs::spinner_frame(self.tick);
+        let loud = Style::default()
+            .fg(Color::LightCyan)
+            .add_modifier(Modifier::BOLD);
+        let needed = confirm::needed();
+        let (head, detail) = match block {
+            None => (
+                format!("{spin} Waiting for your transaction to be mined…"),
+                format!("Then {needed} confirmations, about a minute and a half."),
+            ),
+            Some(b) => {
+                let filled = so_far.min(needed);
+                let bar = format!(
+                    "{}{}",
+                    "■".repeat(filled as usize),
+                    "□".repeat((needed - filled) as usize)
+                );
+                (
+                    format!("{spin} Waiting for confirmations  {bar}  {so_far} of {needed}"),
+                    format!("Mined in block {b}. Rescans by itself when done."),
+                )
+            }
+        };
+        vec![
+            Line::from(Span::styled(head, loud)),
+            Line::from(Span::styled(detail, Style::default().fg(Color::LightCyan))),
+            Line::from(Span::styled(
+                "x stops waiting",
+                Style::default().fg(Color::DarkGray),
+            )),
+        ]
     }
 }
 
@@ -565,6 +597,12 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         panel.rx = Some(rx);
 
+        panel.status = "Preparing scan…".into();
+        panel.progress = Some(ScanProgress {
+            start: 1,
+            scanned_to: 9,
+            target: 9,
+        });
         tx.send(Msg::Waiting(Some((None, 0)))).unwrap();
         panel.poll();
         let t = text(&panel);
@@ -573,15 +611,19 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("x stops waiting"), "{t}");
+        // The old scan's lines are hidden so the wait stands out.
+        assert!(!t.contains("Preparing scan"), "{t}");
+        assert!(!t.contains("Scanned to block"), "{t}");
 
         tx.send(Msg::Waiting(Some((Some(12_297_339), 3)))).unwrap();
         panel.poll();
         let first = text(&panel);
         assert!(
-            first.contains("Waiting for confirmations: 3 of 6 (block 12297339)"),
+            first.contains("Waiting for confirmations  ■■■□□□  3 of 6"),
             "{first}"
         );
-        assert!(first.contains("rescans by itself"), "{first}");
+        assert!(first.contains("Mined in block 12297339"), "{first}");
+        assert!(first.contains("Rescans by itself"), "{first}");
         // The spinner moves with UI ticks.
         panel.poll();
         assert_ne!(text(&panel), first);
