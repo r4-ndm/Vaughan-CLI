@@ -646,6 +646,9 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [ ] Opt-in quick-sync for 369 from Ethereum's indexer, capped at the fork block (pre-fork history is identical), RPC tail after
   - [ ] Before any 369 shield: governance audit (forked RAIL upgrade power), no-anonymity-set warning, ABI check vs 2023 contracts on an Anvil fork, label `0xC02a…` as wrapped PLS
   - [ ] Watch for a native PulseChain RAILGUN launch (Liberty Swap roadmap: "in development", no date)
+    - [x] Found a RAILGUN-style deployment `0xed2d1863…2567` (2026-12-08): created 2026-10-01, unverified, official verification keys, 50 bp fees, one EOA owns upgrades + keys + treasury, one test shield/unshield only; operator unknown. Not integrated: go/no-go doc → "PulseChain: new RAILGUN-style deployment" lists the four checks first
+    - [ ] Re-check for new RAILGUN events on 369 (explorer `getLogs` by `topic0`; free RPCs refuse address-less log queries) and for an operator announcement with verified source
+  - [ ] `rpc.pulsechain.com` served an expired TLS certificate on 2026-12-08: check Vaughan falls back to the next 369 RPC cleanly and shows a readable error
 - [ ] 4. Liberty Swap integration (quotes / routes in the TUI) — normal API client, after 1–2
 
 #### Phase 0 — groundwork (branch `railgun/phase-0`)
