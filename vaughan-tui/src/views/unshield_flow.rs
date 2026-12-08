@@ -115,6 +115,14 @@ impl UnshieldFlow {
     }
 
     /// Job to spawn after the last result (proof → estimate).
+    /// Hash of the transaction this flow sent, once on the "sent" screen.
+    pub fn sent_hash(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Done(hash) => Some(hash),
+            _ => None,
+        }
+    }
+
     pub fn take_followup(&mut self) -> Option<UiJob> {
         self.followup.take()
     }
@@ -169,8 +177,9 @@ impl UnshieldFlow {
                     Line::from(format!("Unshield sent: {hash}")),
                     Line::from(""),
                     Line::from(
-                        "Once it confirms, funds arrive at the public recipient address, \
-                         and 'r' in the Private panel updates your shielded balance.",
+                        "Once it confirms, funds arrive at the public recipient address. \
+                         Esc back: the Private panel waits for the confirmations, then \
+                         rescans by itself.",
                     ),
                     Line::from(""),
                     Line::from("Esc back"),
@@ -882,8 +891,13 @@ mod tests {
             out,
             KeyOutcome::StartJob(UiJob::SendEvmWithFee { ref fee, .. }) if fee.total == "0.0001 ETH"
         ));
+        assert_eq!(flow.sent_hash(), None);
         flow.apply_job_result(sent("0xunshield_hash"));
-        assert!(text(&flow, &w).contains("Unshield sent: 0xunshield_hash"));
+        let t = text(&flow, &w);
+        assert!(t.contains("Unshield sent: 0xunshield_hash"), "{t}");
+        assert!(t.contains("rescans by itself"), "{t}");
+        // Receive hands this to the Private panel's confirmation watch.
+        assert_eq!(flow.sent_hash(), Some("0xunshield_hash"));
     }
 
     #[test]
