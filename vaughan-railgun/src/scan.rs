@@ -141,10 +141,11 @@ impl ScanState {
 
     /// Merge one decoded log batch: add new notes, then mark spends.
     ///
-    /// Drops notes whose `npk` isn't `poseidon(our mpk, random)`. Upstream
-    /// keeps any shield note whose random decrypts, so a shield can encrypt a
-    /// random to us with someone else's `npk` and show up as a balance we
-    /// can't spend. Transact notes already carry our `npk`, so they pass.
+    /// Drops notes whose `npk` isn't `poseidon(our mpk, random)`. Otherwise a
+    /// shield could encrypt a random to us with someone else's `npk` and show
+    /// up as a balance we can't spend. Upstream rejects these too since
+    /// `e9a0e74`; this stays as defence in depth against a regression there.
+    /// Transact notes already carry our `npk`, so they pass.
     pub(crate) fn apply(&mut self, delta: WalletLogDelta, viewing: &ViewingKeys) {
         let master_public_key = viewing.scan_keys().master_public_key;
         let nullifying_key = viewing.nullifying_key();
@@ -494,8 +495,9 @@ pub(crate) mod tests {
         assert!(state.utxos().is_empty());
     }
 
-    /// Random encrypted to us, `npk` from another wallet: upstream decodes
-    /// it as ours, `apply` must not count it.
+    /// Random encrypted to us, `npk` from another wallet. Upstream rejects it
+    /// since `e9a0e74` (pin `f5b1821`); `apply` must also drop it on its own,
+    /// so a future upstream regression can't put it back in the balance.
     #[test]
     fn drops_shield_note_with_foreign_npk() {
         let me = account(0);
@@ -513,7 +515,7 @@ pub(crate) mod tests {
         };
         let mut forged = mine(900);
         let foreign = other.viewing().scan_keys();
-        forged.preimage.npk = build_shield_request(
+        let foreign_npk = build_shield_request(
             foreign.master_public_key,
             &foreign.viewing_public_key,
             TokenData::erc20(TOKEN),
@@ -523,6 +525,7 @@ pub(crate) mod tests {
         .unwrap()
         .preimage
         .npk;
+        forged.preimage.npk = foreign_npk;
         let real = mine(10);
         let event = Shield {
             treeNumber: U256::ZERO,
@@ -532,8 +535,14 @@ pub(crate) mod tests {
             fees: vec![U256::ZERO; 2],
         };
         let log = rpc_log(event.encode_log_data(), 5_800_000);
-        let delta = decode(&[log], &HashMap::from([(5_800_000, 1)]), &me).unwrap();
-        assert_eq!(delta.utxos.len(), 2, "upstream accepts the forged note");
+        let mut delta = decode(&[log], &HashMap::from([(5_800_000, 1)]), &me).unwrap();
+        assert_eq!(delta.utxos.len(), 1, "upstream rejects the forged note");
+
+        // Re-inject the forged note as an older upstream would have decoded it.
+        let mut injected = delta.utxos[0].clone();
+        injected.position += 1;
+        injected.note.npk = foreign_npk.into();
+        delta.utxos.push(injected);
 
         let mut state = sepolia_state();
         state.apply(delta, me.viewing());

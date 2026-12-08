@@ -135,6 +135,10 @@ File: `03-license-metadata.patch`
 
 ## 07 — railgun-wallet: only accept shield notes whose npk matches our master public key
 
+> **Superseded (2026-12-08):** upstream fixed this independently in `e9a0e74`
+> ("reject shield notes that do not belong to the wallet"), which Vaughan pins
+> from `f5b1821`. Don't send.
+
 File: `07-shield-npk-check.patch` (added 2026-10-03; same pin and checks as
 above, `cargo test -p railgun-wallet` 96 + 12 passed)
 

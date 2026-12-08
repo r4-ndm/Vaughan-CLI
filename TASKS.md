@@ -660,6 +660,13 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
     - `02-zeroize-spending-key.patch`: applies cleanly (not upstream).
     - `03-license-metadata.patch`: applies cleanly (not upstream).
     - `07-shield-npk-check.patch`: applies cleanly (not upstream).
+- [x] Re-pin `railgun-wallet` / `broadcaster-core` / `merkletree`: `95e05b0` -> `f5b18218b59f040b611ff6fe7bc14fd34423c412` (upstream `main`, 2026-12-08; 64 commits)
+  - Reviewed per the bump procedure (keys, crypto, notes, scan, prover, module cache, artifacts, deps). Notable: shield notes with a foreign `npk` rejected upstream (`e9a0e74`, supersedes our patch 07); compiled-module cache authenticated with a caller-supplied HMAC key, none passed means no cache (`a439b33`); note `annotationData` now matches the engine byte for byte (`9e18300`); out-of-range log fields rejected; `ViewingKeyData` / `WalletKeys` debug output redacted. `WalletKeys` still not zeroized (patch 02 still needed)
+  - Pulls `alloy` 2.4.1 -> 2.8.0 workspace-wide (upstream needs >= 2.6.1; sub-crates resolve to 2.8.0 either way), `coins-ledger` 0.13.2 -> 0.14.1 (Ledger HID path), `coins-bip32` / `coins-core` 0.13.3. All 27 new or bumped crates MIT OR Apache-2.0
+  - `scripts/railgun-parity.sh`: 188 passed, 0 failed, 11 ignored; `audit.sh --with-tests`: 0 failed (`cargo audit` clean); `railgun` feature tests 423 passed. One Vaughan test changed: `drops_shield_note_with_foreign_npk` asserted upstream *accepts* the forged note; it now asserts upstream rejects it and re-injects the note to keep testing our own filter (mutation-checked)
+  - Gap: `audit.sh --with-tests` doesn't run the `railgun` feature tests (only CI's `railgun` job does)
+  - Ledger: live device smoke after this bump is still owed (mock tests pass)
+  - Patches vs `f5b1821`: 01 rebased (sent as upstream #5); 02 / 03 need rebasing; 07 superseded
 - [x] `vaughan-railgun` stub crate; railgun-rust optional behind `enabled`; `railgun` feature in `vaughan-tui` / `vaughan-cli`
 - [x] Default `--workspace` build compiles no railgun-rust (`cargo tree` check, also in CI)
 - [x] Upstream parity + suites under Vaughan's lockfile: 148 passed (`scripts/railgun-parity.sh`)
@@ -702,7 +709,7 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [x] Rebase Singlepass patch 01 onto upstream `main` `f5b1821` (2026-12-08): 123 tests pass with and without default features
   - [x] Send patch 01 upstream: [triamazikamno/railgun-rust#5](https://github.com/triamazikamno/railgun-rust/pull/5) (2026-12-08, from fork `r4-ndm/railgun-rust` branch `optional-singlepass`)
   - [ ] After #5 merges (or via the fork): bump the pin and set `default-features = false` on `railgun-wallet`
-  - [ ] Rebase patches 02 / 03 / 07 onto upstream `main` (no longer apply)
+  - [ ] Rebase patches 02 / 03 onto upstream `main` (07 superseded upstream by `e9a0e74`)
 - [ ] Phase 4: Waku broadcasters — separate go/no-go
 
 ## Later — DeFi AI king / Coinbase compete (deferred)
