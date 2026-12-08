@@ -25,13 +25,17 @@ use serde::{Deserialize, Serialize};
 use vaughan_core::error::WalletError;
 use zeroize::Zeroizing;
 
+use merkletree::tree::MerkleForest;
+
 use crate::keys::RailgunAccount;
 use crate::scan::ScanState;
 
 const DOMAIN: &str = "vaughan-railgun-cache-v1";
 /// v2: notes are `npk`-checked before caching (`ScanState::apply`); v1 files
 /// may hold unchecked notes, so they read as unreadable and trigger a rescan.
-const FORMAT_VERSION: u32 = 2;
+/// v3: adds the commitment Merkle forest. A v2 file has none, and its
+/// checkpoint would skip the leaves already scanned, so it must rescan too.
+const FORMAT_VERSION: u32 = 3;
 const NONCE_LEN: usize = 12;
 
 /// AES-256 key for the scan cache. No `Debug`; wiped on drop.
@@ -77,7 +81,9 @@ struct Envelope {
     ciphertext: String,
 }
 
-#[derive(Serialize, Deserialize)]
+/// Decrypted cache body. Written through [`PlainRef`] so saving doesn't
+/// clone the forest.
+#[derive(Deserialize)]
 struct Plain {
     start_block: u64,
     next_block: u64,
@@ -85,6 +91,17 @@ struct Plain {
     last_log_block: Option<u64>,
     /// railgun-rust's own note encoding, hex.
     utxos: Vec<String>,
+    forest: MerkleForest,
+}
+
+/// Borrowing twin of [`Plain`] for writing.
+#[derive(Serialize)]
+struct PlainRef<'a> {
+    start_block: u64,
+    next_block: u64,
+    last_log_block: Option<u64>,
+    utxos: Vec<String>,
+    forest: &'a MerkleForest,
 }
 
 fn associated_data(deployment: &RailgunDeployment, hd_index: u32) -> String {
@@ -120,11 +137,12 @@ pub fn save(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| WalletError::Serialization(format!("RAILGUN note: {e}")))?;
     let plain = Zeroizing::new(
-        serde_json::to_vec(&Plain {
+        serde_json::to_vec(&PlainRef {
             start_block: state.start_block,
             next_block: state.next_block,
             last_log_block: state.last_log_block,
             utxos,
+            forest: &state.forest,
         })
         .map_err(|e| WalletError::Serialization(e.to_string()))?,
     );
@@ -201,6 +219,7 @@ pub fn load(
     state.next_block = plain.next_block.max(plain.start_block);
     state.last_log_block = plain.last_log_block;
     state.utxos = utxos;
+    state.forest = plain.forest;
     Ok(Some(state))
 }
 
@@ -292,9 +311,21 @@ mod tests {
         let path = cache_path(dir.path(), d.chain_id, 0);
         assert!(load(&path, &key(1), &d, 0).unwrap().is_none());
 
-        let state = state_with_note(&d);
+        let mut state = state_with_note(&d);
+        state
+            .forest
+            .apply_commitment_updates_from_logs(&[
+                shield_log(&account(0), 77, 0, 5_800_000),
+                shield_log(&account(1), 5, 1, 5_800_000),
+            ])
+            .unwrap();
         save(&path, &key(1), &d, 0, &state).unwrap();
         let back = load(&path, &key(1), &d, 0).unwrap().unwrap();
+        assert_eq!(back.forest().leaf_count(), 2);
+        assert_eq!(
+            back.forest().computed_roots(),
+            state.forest().computed_roots()
+        );
         assert_eq!(back.next_block(), 5_800_001);
         assert_eq!(back.last_log_block, Some(5_800_000));
         assert_eq!(balances(&back), balances(&state));
@@ -305,9 +336,25 @@ mod tests {
 
     #[test]
     fn caches_without_last_log_block_still_load() {
-        let plain: Plain =
-            serde_json::from_str(r#"{"start_block":1,"next_block":2,"utxos":[]}"#).unwrap();
+        let plain: Plain = serde_json::from_str(
+            r#"{"start_block":1,"next_block":2,"utxos":[],"forest":{"trees":{}}}"#,
+        )
+        .unwrap();
         assert_eq!(plain.last_log_block, None);
+    }
+
+    /// A v2 cache has no forest but a checkpoint past the leaves it saw, so
+    /// it must read as unreadable (forcing a full rescan), not load empty.
+    #[test]
+    fn v2_cache_forces_a_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = for_chain(SEPOLIA_CHAIN_ID).unwrap();
+        let path = cache_path(dir.path(), d.chain_id, 0);
+        save(&path, &key(1), &d, 0, &state_with_note(&d)).unwrap();
+        let mut env: Envelope = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        env.version = 2;
+        fs::write(&path, serde_json::to_vec(&env).unwrap()).unwrap();
+        assert!(load(&path, &key(1), &d, 0).is_err());
     }
 
     #[test]

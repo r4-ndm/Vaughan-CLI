@@ -219,6 +219,31 @@ Not integrated. Before Vaughan adds it (even view-only):
 | Hidden protocol fee | Contract basis-points fee shown on every shield/unshield card |
 | Licence (Singlepass BUSL) | Release blocked until removed (see Licences) |
 
+## Proving files: consent and prefetch (decided 2026-12-08)
+
+Proofs need RAILGUN's circuit files (wasm + zkey, 93 sizes, 4–29 MB each,
+~1.06 GB in total, compressed). railgun-rust fetches them lazily from public IPFS gateways
+(`dweb.link`, `ipfs.io`, `ipfs.filebase.io`, `gateway.pinata.cloud`) and checks
+each against hashes compiled into the pinned rev, so a gateway can't tamper
+with them. A gateway does see your IP, when you fetch, and which circuit size
+(roughly how many notes you spend).
+
+Decision (user, "middle ground"):
+
+- **Ask first.** Nothing downloads without a confirm screen naming the gateways
+  and what they see. Enforced technically: without consent Vaughan hands the
+  prover an `ArtifactSource` with **no gateways**, so it cannot reach the network.
+- **Optional prefetch of common sizes.** One action fetches the circuits for
+  unshields spending 1–3 notes (with and without change) ahead of time, so for
+  most spends the download isn't tied to the moment you spend.
+- Larger sizes download on demand, behind the same confirm.
+- Own gateway / local IPFS node: later (Phase 4, when broadcasters remove the
+  on-chain address link that currently dominates the timing leak).
+
+Files and the prover's database live under `prover_cache_dir` (owner-only).
+Never `ProverService::new` / `ArtifactSource::default()` paths: both default to
+`db/…` relative to the working directory.
+
 ## How "signing requires explicit approval" applies (CLAUDE.md rule 5)
 
 railgun-rust creates the RAILGUN EdDSA spend signature and zk proof while
@@ -235,6 +260,42 @@ So Phase 3 uses two steps:
 The Phase 2 `RAILGUN_SHIELD` message signature gets its own card before the
 approve and shield cards, and is never auto-signed or cached (signed again for
 every shield).
+
+## Phase 3: proven unshield (built 2026-12-08)
+
+`vaughan-railgun::unshield` + `views/unshield_flow.rs`. Scope for the first
+version: **one ERC-20 unshield, one proof** (1–10 notes from one tree),
+self-broadcast from the public wallet. Native ETH via RelayAdapt and
+multi-proof batches are refused with a clear message, not attempted.
+
+- **Fee.** RAILGUN takes its unshield fee out of the unshielded value
+  (`unshieldFee()`, 25 bps on Sepolia, read live; `RailgunLogic.getFee`
+  inclusive). Both cards show the unshield amount, the fee, and what the
+  recipient gets. railgun-rust doesn't model this fee.
+- **Keys.** Derived in the proof job's thread (wallet mutex held only for the
+  derivation), dropped right after the proof. The job carries only public data
+  and refuses if the active wallet or network changed since the preview; the
+  final Enter re-checks the same.
+- **Checking the proof before the card.** `check_unshield_call` decodes the
+  exact calldata to be signed and requires: the RAILGUN contract; exactly one
+  transaction; `chainID` = this chain; no adapt contract; a normal unshield
+  (type 1); ERC-20 token, sub-id 0, the requested token; `npk` = the requested
+  recipient; value = the requested amount; a ciphertext per change output.
+  The Merkle root is then taken from that calldata and looked up in the
+  contract's `rootHistory`. Verified against a real proof from the real prover
+  (ignored test `live_real_proof_passes_the_check`).
+- **Proving files.** The preview says whether the needed circuit is on disk;
+  if not, a consent screen (same text as prefetch) comes before the job.
+- **Change pays us.** `check_change_outputs` decrypts every change output in
+  the calldata with our viewing key (railgun-rust's own scanner path: shared
+  key from the blinded sender key, `Note::decrypt_v2`) and requires its
+  commitment to equal the on-chain commitment, its token to match, and the
+  total to equal the previewed change. The hash match is the proof: decryption
+  alone computes the recipient from *our* key. Shared key and `random` are
+  zeroized after use. Tested on a real proof, including a valid ciphertext
+  paired with a different commitment (only the hash check refuses it).
+- **Not checked before signing:** that the cached notes are still unspent (a
+  spent one makes gas estimation revert, so the card never appears).
 
 ## Pin-bump procedure
 

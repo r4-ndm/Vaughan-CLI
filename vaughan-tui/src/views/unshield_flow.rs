@@ -1,19 +1,19 @@
-//! Unshield tokens from the RAILGUN private balance (Private panel `u`).
+//! Unshield ERC-20 tokens from the RAILGUN private balance (Private panel `u`).
 //!
-//! Sepolia only (`deployment::shield_enabled`), `railgun` feature only.
-//! Note on unshielding and proofs:
-//! Local zk-SNARK proof generation and Proof of Innocence (POI) verification are not
-//! yet implemented in this repository. In accordance with Rule 9 ("Never fabricate
-//! a transaction"), unshielding is preview-only:
+//! Sepolia only (`deployment::shield_enabled`), `railgun` feature only. The
+//! two-step approval from `docs/decisions/railgun-go-no-go.md`:
 //!
-//! 1. Step 1 (Prepare / Preview): Proofless preview inspecting cached UTXOs,
-//!    displaying selected notes, amount, change, and privacy linkage warning.
-//!    No spend keys are derived or accessed.
-//! 2. Proof Generation & Broadcast (Disabled): Authorizing unshield transactions
-//!    and broadcasting are disabled until local proving and POI land. Proofless
-//!    proposals cannot be broadcast to the network.
+//! 1. **Preview** (no keys touched): amount, RAILGUN's unshield fee, what the
+//!    recipient receives, notes spent and change, and the linkage warnings.
+//!    Enter proves locally ([`UiJob::ProveUnshield`]); nothing is sent. If the
+//!    needed proving file isn't on disk, a consent screen comes first.
+//! 2. **Approve**: the proven call, decoded from its calldata, with gas.
+//!    Enter signs and broadcasts from the public wallet the preview was made for.
 //!
-//! Esc cancels at any card; nothing is signed or sent without Enter.
+//! The proof job checks the calldata against the preview and the Merkle root
+//! on-chain (`vaughan_railgun::unshield`). Native ETH (RelayAdapt unwrap) isn't
+//! supported yet: unshield WETH, then unwrap it publicly. Esc cancels at any
+//! step; nothing is signed or sent without Enter on the Approve card.
 
 use alloy::primitives::{Address, U256};
 use crossterm::event::{KeyCode, KeyEvent};
@@ -29,10 +29,9 @@ use vaughan_core::error::WalletError;
 use vaughan_railgun::cache::{self, CacheKey};
 use vaughan_railgun::deployment::{self, RailgunDeployment};
 use vaughan_railgun::keys::RailgunAccount;
-use vaughan_railgun::transact::{
-    create_unshield_proposal, preview_unshield, SpendingAccount, UnshieldPreview,
-    UnshieldTransactionProposal,
-};
+use vaughan_railgun::proving::{gateway_hosts, ProofFiles};
+use vaughan_railgun::transact::{preview_unshield, UnshieldPreview, UnshieldTransactionProposal};
+use vaughan_railgun::unshield::{circuit_size, unshield_fee_bps};
 
 use crate::app::KeyOutcome;
 use crate::input::{Input, InputAction};
@@ -47,28 +46,36 @@ enum Field {
 
 enum Stage {
     Form,
-    /// Step 1: Proofless preview card.
-    Preview(UnshieldPreview),
-    /// Estimating gas for the unshield EVM call.
+    /// Step 1: proofless preview card.
+    Preview,
+    /// The proving file for this unshield isn't on disk: ask before downloading.
+    NeedsFile,
+    /// The proof job is running.
+    Proving,
+    /// Estimating gas for the proven call.
     EstimatingGas,
-    /// Step 2: Final EVM broadcast approval card with fee estimate and linkage warning.
+    /// Step 2: final approval card with the gas fee.
     Approve(Fee),
     /// Submitting the EVM transaction.
     Broadcasting,
-    /// Done: EVM transaction broadcast hash.
+    /// Done: EVM transaction hash.
     Done(String),
 }
 
-/// Token and unshield details prepared when form is submitted.
+/// Everything fixed when the form is submitted; the preview card shows it.
 pub struct Prepared {
     pub deployment: RailgunDeployment,
+    /// Public wallet that will send the transaction (active when previewed).
     pub owner: Address,
-    pub token: Address,
+    pub network: String,
     pub symbol: String,
     pub decimals: u8,
-    pub amount: U256,
-    pub recipient: Address,
-    pub is_unwrap_base: bool,
+    pub preview: UnshieldPreview,
+    /// Proving circuit `(inputs, outputs)` this unshield needs.
+    pub circuit: (usize, usize),
+    /// Whether that circuit was on disk when the preview was made (display
+    /// only; Enter checks again).
+    pub file_on_disk: bool,
 }
 
 /// The unshield flow's state; owned by the Receive view while open.
@@ -92,8 +99,8 @@ impl Default for UnshieldFlow {
 
 impl UnshieldFlow {
     pub fn new() -> Self {
-        let mut token = Input::new(false, "ETH (native unwrap) or ERC-20 token address (0x…)");
-        token.set_value("ETH");
+        let mut token = Input::new(false, "WETH or an ERC-20 token address (0x…)");
+        token.set_value("WETH");
         Self {
             stage: Stage::Form,
             field: Field::Amount,
@@ -107,7 +114,7 @@ impl UnshieldFlow {
         }
     }
 
-    /// Job to spawn after the last result (estimate → broadcast).
+    /// Job to spawn after the last result (proof → estimate).
     pub fn take_followup(&mut self) -> Option<UiJob> {
         self.followup.take()
     }
@@ -138,20 +145,22 @@ impl UnshieldFlow {
                 }
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    "Redeems private shielded notes back to a public address. The next \
-                     step prepares a proofless preview before any keys are touched.",
+                    "Moves private tokens back to a public address. The next step is a \
+                     preview; no keys are used until you confirm it.",
                     dim,
                 )));
             }
-            Stage::Preview(preview) => {
-                lines.extend(self.preview_card(wallet, preview));
+            Stage::Preview => lines.extend(self.preview_card(wallet)),
+            Stage::NeedsFile => lines.extend(self.needs_file_card()),
+            Stage::Proving => {
+                lines.push(Line::from("Proving locally… (seconds; nothing is sent)"));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled("Esc cancels", dim)));
             }
             Stage::EstimatingGas => {
-                lines.push(Line::from("Estimating gas for EVM unshield call…"));
+                lines.push(Line::from("Proof checked. Estimating gas…"));
             }
-            Stage::Approve(fee) => {
-                lines.extend(self.approve_card(wallet, fee));
-            }
+            Stage::Approve(fee) => lines.extend(self.approve_card(wallet, fee)),
             Stage::Broadcasting => {
                 lines.push(Line::from("Broadcasting unshield transaction…"));
             }
@@ -178,94 +187,119 @@ impl UnshieldFlow {
         lines
     }
 
-    fn preview_card(&self, wallet: &WalletState, preview: &UnshieldPreview) -> Vec<Line<'static>> {
+    fn preview_card(&self, wallet: &WalletState) -> Vec<Line<'static>> {
         let dim = Style::default().fg(Color::DarkGray);
         let Some(p) = &self.prepared else {
             return Vec::new();
         };
+        let pv = &p.preview;
         let amount = |v| format!("{} {}", units(v, p.decimals), p.symbol);
-        let token_label = if p.is_unwrap_base {
-            format!("{} (native unwrap via RelayAdapt)", p.symbol)
+        let is_self = active_address(wallet) == Some(pv.recipient);
+        let recipient = if is_self {
+            format!("{:#x} (your active public wallet)", pv.recipient)
         } else {
-            format!("{} {:#x}", p.symbol, p.token)
+            format!("{:#x} (external address)", pv.recipient)
         };
-        let active_addr = wallet
-            .active_address()
-            .ok()
-            .and_then(|a| parse_address(a).ok());
-        let is_self = active_addr == Some(preview.recipient);
-        let recipient_label = if is_self {
-            format!("{:#x} (your active public wallet)", preview.recipient)
-        } else {
-            format!("{:#x} (external address)", preview.recipient)
-        };
-
+        let (i, o) = p.circuit;
         let mut lines = vec![
-            Line::from("Unshield Preview (Step 1 of 2: Prepare & Review)"),
-            Line::from(format!("Token:         {token_label}")),
-            Line::from(format!("Amount:        {}", amount(preview.amount))),
-            Line::from(format!("Recipient:     {recipient_label}")),
+            Line::from("Unshield preview (step 1 of 2)"),
+            Line::from(format!("Token:          {} {:#x}", p.symbol, pv.token)),
+            Line::from(format!("Unshield:       {}", amount(pv.amount))),
             Line::from(format!(
-                "Input notes:   {} note(s) totaling {}",
-                preview.input_notes_count,
-                amount(preview.total_input_amount)
+                "RAILGUN fee:    {} ({})",
+                amount(pv.fee),
+                bps_percent(pv.fee_bps)
+            )),
+            Line::from(format!("Recipient gets: {}", amount(pv.received()))),
+            Line::from(format!("Recipient:      {recipient}")),
+            Line::from(format!(
+                "Notes spent:    {} totalling {}",
+                pv.input_notes_count,
+                amount(pv.total_input_amount)
             )),
             Line::from(format!(
-                "Change:        {} (returned to a new private note)",
-                amount(preview.change_amount)
+                "Change:         {} (stays private)",
+                amount(pv.change_amount)
             )),
-            Line::from("Network:       Ethereum Sepolia"),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Linkage warning: Unshielding to a public address reveals on-chain \
-                 that private funds moved to this recipient.",
-                dim,
-            )),
-            Line::from(Span::styled(
-                "Preview only: zk-SNARK prover and Proof of Innocence (POI) are not \
-                 yet implemented in this build. Unshield transactions cannot be proven \
-                 or broadcast.",
-                Style::default().fg(Color::Yellow),
+            Line::from(format!("Network:        {}", p.network)),
+            Line::from(format!(
+                "Proving file:   {i}x{o}, {}",
+                if p.file_on_disk {
+                    "on disk"
+                } else {
+                    "not on disk (asks before downloading)"
+                }
             )),
             Line::from(""),
-            Line::from("Unshield is preview-only (prover & POI pending) · Esc cancel"),
         ];
-
+        lines.extend(linkage_warning(p.owner, dim));
         if !is_self {
             lines.push(Line::from(Span::styled(
-                "Warning: Funds will be sent to an external recipient address, not your wallet.",
+                "Funds go to an external address, not your wallet.",
                 Style::default().fg(Color::Red),
             )));
         }
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            "Enter proves locally with your spending key (nothing is sent) · Esc cancel",
+        ));
+        lines
+    }
 
+    fn needs_file_card(&self) -> Vec<Line<'static>> {
+        let dim = Style::default().fg(Color::DarkGray);
+        let Some(p) = &self.prepared else {
+            return Vec::new();
+        };
+        let (i, o) = p.circuit;
+        let mut lines = vec![
+            Line::from(format!(
+                "This unshield needs proving file {i}x{o}, which isn't on disk."
+            )),
+            Line::from("Download it (a few MB) from public IPFS gateways:"),
+        ];
+        for host in gateway_hosts() {
+            lines.push(Line::from(format!("  {host}")));
+        }
+        lines.extend([
+            Line::from(""),
+            Line::from(
+                "They see your IP address, the time, and which file you fetch, right before \
+                 you spend. The file is checked against a hash built into Vaughan.",
+            ),
+            Line::from(Span::styled(
+                "p in the Private panel prefetches common sizes ahead of time.",
+                dim,
+            )),
+            Line::from(""),
+            Line::from("Enter download and prove · Esc cancel"),
+        ]);
         lines
     }
 
     fn approve_card(&self, wallet: &WalletState, fee: &Fee) -> Vec<Line<'static>> {
+        let dim = Style::default().fg(Color::DarkGray);
         let (Some(p), Some(proposal)) = (&self.prepared, &self.proposal) else {
             return Vec::new();
         };
+        let pv = &proposal.preview;
         let amount = |v| format!("{} {}", units(v, p.decimals), p.symbol);
-        let contract_label = if p.is_unwrap_base {
-            format!("RAILGUN RelayAdapt {:#x}", proposal.to)
-        } else {
-            format!("RAILGUN {:#x}", proposal.to)
-        };
         let mut lines = vec![
-            Line::from("Unshield Broadcast (Step 2 of 2: Final EVM Approval)"),
-            Line::from("Action:        Unshield from RAILGUN private balance".to_string()),
-            Line::from(format!("Token:         {} ({:#x})", p.symbol, p.token)),
+            Line::from("Unshield (step 2 of 2: final approval)"),
+            Line::from(format!("Token:          {} {:#x}", p.symbol, pv.token)),
+            Line::from(format!("Unshield:       {}", amount(pv.amount))),
             Line::from(format!(
-                "Amount:        {}",
-                amount(proposal.preview.amount)
+                "RAILGUN fee:    {} ({})",
+                amount(pv.fee),
+                bps_percent(pv.fee_bps)
             )),
-            Line::from(format!("Recipient:     {:#x}", proposal.preview.recipient)),
-            Line::from(format!("Contract:      {contract_label}")),
-            Line::from(format!("From:          {:#x}", p.owner)),
-            Line::from("Network:       Ethereum Sepolia"),
-            Line::from(format!("Gas fee:       {}", fee.total)),
+            Line::from(format!("Recipient gets: {}", amount(pv.received()))),
+            Line::from(format!("Recipient:      {:#x}", pv.recipient)),
+            Line::from(format!("Contract:       RAILGUN {:#x}", proposal.to)),
+            Line::from(format!("From:           {:#x}", p.owner)),
+            Line::from(format!("Network:        {}", p.network)),
+            Line::from(format!("Gas fee:        {}", fee.total)),
         ];
-
         let net = wallet.networks().active();
         let ctx = HumanizeContext {
             chain_id: p.deployment.chain_id,
@@ -274,21 +308,25 @@ impl UnshieldFlow {
             native_decimals: net.decimals,
         };
         let h = humanize(&ctx, proposal.to, U256::ZERO, &proposal.calldata);
+        lines.push(Line::from(format!("Decoded:        {}", h.summary)));
         for w in h.warnings {
-            lines.push(Line::from(format!("Safety:        {}", w.message())));
+            lines.push(Line::from(format!("Safety:         {}", w.message())));
         }
+        lines.push(Line::from(Span::styled(
+            "Proof made locally and checked: calldata matches this card, Merkle root \
+             is on-chain.",
+            dim,
+        )));
         lines.push(Line::from(""));
-        if !proposal.has_proof {
+        lines.extend(linkage_warning(p.owner, dim));
+        lines.push(Line::from(""));
+        if proposal.has_proof {
+            lines.push(Line::from("Enter signs and broadcasts · Esc cancel"));
+        } else {
             lines.push(Line::from(Span::styled(
-                "Preview only: Unshield is preview-only until the prover and POI land. Broadcast disabled.",
+                "No proof: broadcast disabled · Esc cancel",
                 Style::default().fg(Color::Yellow),
             )));
-            lines.push(Line::from(""));
-            lines.push(Line::from(
-                "Esc cancel (broadcast disabled: unshield is preview-only)",
-            ));
-        } else {
-            lines.push(Line::from("Enter signs and broadcasts · Esc cancel"));
         }
         lines
     }
@@ -327,27 +365,31 @@ impl UnshieldFlow {
                     KeyOutcome::Consumed
                 }
             },
-            Stage::Preview(_) => match key.code {
-                KeyCode::Esc => self.cancel("Cancelled — no proof was generated."),
-                KeyCode::Enter => match self.authorize_and_estimate(wallet) {
-                    Ok(job) => KeyOutcome::StartJob(job),
-                    Err(e) => {
-                        self.status = e.user_message();
-                        KeyOutcome::Consumed
-                    }
-                },
+            Stage::Preview => match key.code {
+                KeyCode::Esc => self.cancel("Cancelled — no keys were used."),
+                KeyCode::Enter => self.confirm_preview(wallet),
+                _ => KeyOutcome::Consumed,
+            },
+            Stage::NeedsFile => match key.code {
+                KeyCode::Esc => self.cancel("Cancelled — nothing was downloaded."),
+                KeyCode::Enter => self.start_proof(true),
+                _ => KeyOutcome::Consumed,
+            },
+            Stage::Proving => match key.code {
+                // The job finishes on its own; its result is ignored after this.
+                KeyCode::Esc => self.cancel("Cancelled — the proof is discarded, nothing sent."),
                 _ => KeyOutcome::Consumed,
             },
             Stage::Approve(_) => match key.code {
                 KeyCode::Esc => self.cancel("Cancelled — unshield was not broadcast."),
-                KeyCode::Enter => self.broadcast(),
+                KeyCode::Enter => self.broadcast(wallet),
                 _ => KeyOutcome::Consumed,
             },
             Stage::Done(_) => match key.code {
                 KeyCode::Esc | KeyCode::Enter => KeyOutcome::Back,
                 _ => KeyOutcome::Consumed,
             },
-            _ => match key.code {
+            Stage::EstimatingGas | Stage::Broadcasting => match key.code {
                 KeyCode::Esc => KeyOutcome::Back,
                 _ => KeyOutcome::Consumed,
             },
@@ -357,6 +399,16 @@ impl UnshieldFlow {
     /// Feed a background job result into the flow.
     pub fn apply_job_result(&mut self, result: UiJobResult) {
         let outcome = match (&self.stage, result) {
+            (Stage::Proving, UiJobResult::UnshieldProof(r)) => r.map(|proposal| {
+                if let Some(p) = &self.prepared {
+                    self.followup = Some(UiJob::EstimateEvmFee {
+                        tx: evm_tx(p, &proposal),
+                    });
+                }
+                self.proposal = Some(proposal);
+                self.status.clear();
+                self.stage = Stage::EstimatingGas;
+            }),
             (Stage::EstimatingGas, UiJobResult::Fee(r)) => {
                 r.map(|fee| self.stage = Stage::Approve(fee))
             }
@@ -387,60 +439,45 @@ impl UnshieldFlow {
             self.recipient.value(),
             self.amount.value(),
         ) {
-            Ok((prep, preview)) => {
+            Ok(prep) => {
                 self.prepared = Some(prep);
                 self.status.clear();
-                self.stage = Stage::Preview(preview);
+                self.stage = Stage::Preview;
             }
             Err(e) => self.status = e.user_message(),
         }
     }
 
-    fn authorize_and_estimate(&mut self, wallet: &WalletState) -> Result<UiJob, WalletError> {
-        let p = self
-            .prepared
-            .as_ref()
-            .ok_or_else(|| WalletError::Other("unshield form not submitted".into()))?;
-        let preview = match &self.stage {
-            Stage::Preview(prev) => prev.clone(),
-            _ => {
-                return Err(WalletError::Other(
-                    "invalid stage for proof authorization".into(),
-                ))
-            }
+    /// Enter on the preview: prove if the file is on disk, else ask first.
+    fn confirm_preview(&mut self, wallet: &WalletState) -> KeyOutcome {
+        let Some(p) = &self.prepared else {
+            return KeyOutcome::Consumed;
         };
-
-        // create_unshield_proposal refuses because no prover is implemented in this repository.
-        let proposal = create_unshield_proposal(&p.deployment, &preview)?;
-        if !proposal.has_proof {
-            return Err(WalletError::Other(
-                "unshield is preview-only until the prover and POI land".into(),
-            ));
+        let (i, o) = p.circuit;
+        if proof_files(wallet).is_some_and(|f| f.has(i, o)) {
+            self.start_proof(false)
+        } else {
+            self.stage = Stage::NeedsFile;
+            KeyOutcome::Consumed
         }
-
-        // Derive ephemeral spending credentials inside with_hd_seed.
-        // Dropping SpendingAccount zeroizes spending keys immediately.
-        let _spend_keys = wallet.with_hd_seed(SpendingAccount::from_seed)??;
-
-        let tx = EvmTransaction {
-            from: format!("{:#x}", p.owner),
-            to: format!("{:#x}", proposal.to),
-            value: "0".into(),
-            data: Some(format!("0x{}", hex::encode(&proposal.calldata))),
-            gas_limit: None,
-            gas_price: None,
-            max_fee_per_gas: None,
-            max_priority_fee_per_gas: None,
-            nonce: None,
-            chain_id: p.deployment.chain_id,
-        };
-
-        self.proposal = Some(proposal);
-        self.stage = Stage::EstimatingGas;
-        Ok(UiJob::EstimateEvmFee { tx })
     }
 
-    fn broadcast(&mut self) -> KeyOutcome {
+    fn start_proof(&mut self, download: bool) -> KeyOutcome {
+        let Some(p) = &self.prepared else {
+            return KeyOutcome::Consumed;
+        };
+        let job = UiJob::ProveUnshield(crate::jobs::railgun::ProveUnshield {
+            owner: p.owner,
+            chain_id: p.deployment.chain_id,
+            preview: p.preview.clone(),
+            download,
+        });
+        self.status.clear();
+        self.stage = Stage::Proving;
+        KeyOutcome::StartJob(job)
+    }
+
+    fn broadcast(&mut self, wallet: &WalletState) -> KeyOutcome {
         let (Some(p), Some(proposal)) = (&self.prepared, &self.proposal) else {
             return KeyOutcome::Consumed;
         };
@@ -449,24 +486,68 @@ impl UnshieldFlow {
             _ => return KeyOutcome::Consumed,
         };
         if !proposal.has_proof {
-            self.status = "unshield is preview-only until the prover and POI land".into();
+            self.status = "No proof: this unshield can't be broadcast.".into();
             return KeyOutcome::Consumed;
         }
-        let tx = EvmTransaction {
-            from: format!("{:#x}", p.owner),
-            to: format!("{:#x}", proposal.to),
-            value: "0".into(),
-            data: Some(format!("0x{}", hex::encode(&proposal.calldata))),
-            gas_limit: None,
-            gas_price: None,
-            max_fee_per_gas: None,
-            max_priority_fee_per_gas: None,
-            nonce: None,
-            chain_id: p.deployment.chain_id,
-        };
+        // Sign only from the wallet and network the user previewed.
+        if active_address(wallet) != Some(p.owner)
+            || wallet.networks().active().chain_id != p.deployment.chain_id
+        {
+            return self
+                .cancel("The active wallet or network changed since the preview; start again.");
+        }
+        let tx = evm_tx(p, proposal);
         self.stage = Stage::Broadcasting;
         KeyOutcome::StartJob(UiJob::SendEvmWithFee { tx, fee })
     }
+}
+
+/// The EVM call for a proven unshield, sent from the previewed wallet.
+fn evm_tx(p: &Prepared, proposal: &UnshieldTransactionProposal) -> EvmTransaction {
+    EvmTransaction {
+        from: format!("{:#x}", p.owner),
+        to: format!("{:#x}", proposal.to),
+        value: "0".into(),
+        data: Some(format!("0x{}", hex::encode(&proposal.calldata))),
+        gas_limit: None,
+        gas_price: None,
+        max_fee_per_gas: None,
+        max_priority_fee_per_gas: None,
+        nonce: None,
+        chain_id: p.deployment.chain_id,
+    }
+}
+
+/// Self-broadcast links the sending public wallet to this unshield on-chain.
+fn linkage_warning(owner: Address, dim: Style) -> Vec<Line<'static>> {
+    vec![
+        Line::from(Span::styled(
+            format!(
+                "Linkage: you send this transaction from your public wallet {owner:#x}, so \
+                 anyone can see that wallet unshielded these funds to the recipient."
+            ),
+            Style::default().fg(Color::Yellow),
+        )),
+        Line::from(Span::styled(
+            "Broadcasters that hide the sender come later (Phase 4).",
+            dim,
+        )),
+    ]
+}
+
+fn active_address(wallet: &WalletState) -> Option<Address> {
+    wallet
+        .active_address()
+        .ok()
+        .and_then(|a| parse_address(a).ok())
+}
+
+/// Proving files under this profile; offline (looking only, never downloads).
+fn proof_files(wallet: &WalletState) -> Option<ProofFiles> {
+    wallet
+        .path()
+        .parent()
+        .and_then(|dir| ProofFiles::offline(dir).ok())
 }
 
 fn prepare(
@@ -475,8 +556,9 @@ fn prepare(
     token_str: &str,
     recipient_str: &str,
     amount_str: &str,
-) -> Result<(Prepared, UnshieldPreview), WalletError> {
-    let chain_id = wallet.networks().active().chain_id;
+) -> Result<Prepared, WalletError> {
+    let net = wallet.networks().active();
+    let chain_id = net.chain_id;
     let deployment = deployment::for_chain(chain_id).ok_or_else(|| {
         WalletError::NetworkError("RAILGUN is not deployed on this network".into())
     })?;
@@ -486,36 +568,36 @@ fn prepare(
         ));
     }
     let owner: Address = parse_address(wallet.active_address()?)?;
+    let rpc_url = wallet
+        .active_rpc_url_list()?
+        .into_iter()
+        .next()
+        .ok_or_else(|| WalletError::NetworkError("no RPC configured".into()))?;
+    let provider = vaughan_railgun::scan::connect(&rpc_url)?;
 
-    let (token_addr, symbol, decimals, is_unwrap_base) = {
-        let t = token_str.trim();
-        if t.is_empty() || t.eq_ignore_ascii_case("eth") || t.eq_ignore_ascii_case("native") {
-            let weth = deployment::wrapped_base_token(chain_id).ok_or_else(|| {
-                WalletError::Other("no wrapped native token for this chain".into())
-            })?;
-            (weth, "ETH".to_string(), 18u8, true)
+    let t = token_str.trim();
+    let (token, symbol, decimals) =
+        if t.eq_ignore_ascii_case("eth") || t.eq_ignore_ascii_case("native") {
+            return Err(WalletError::InvalidTransaction(
+                "Unshielding straight to native ETH isn't supported yet. Unshield WETH, then \
+             unwrap it from your public wallet."
+                    .into(),
+            ));
+        } else if t.is_empty() || t.eq_ignore_ascii_case("weth") {
+            let weth = deployment::wrapped_base_token(chain_id)
+                .ok_or_else(|| WalletError::Other("no WETH known for this chain".into()))?;
+            (weth, "WETH".to_string(), 18u8)
         } else {
             let addr = parse_address(t)?;
-            let rpc_url = wallet
-                .active_rpc_url_list()?
-                .into_iter()
-                .next()
-                .ok_or_else(|| WalletError::NetworkError("no RPC configured".into()))?;
-            let provider = vaughan_railgun::scan::connect(&rpc_url)?;
             let (sym, dec) = handle
                 .block_on(vaughan_railgun::balance::token_metadata(&provider, addr))
                 .unwrap_or_else(|| ("TOKEN".into(), 18));
-            (addr, sym, dec, false)
-        }
-    };
+            (addr, sym, dec)
+        };
 
-    let recipient = {
-        let r = recipient_str.trim();
-        if r.is_empty() {
-            owner
-        } else {
-            parse_address(r)?
-        }
+    let recipient = match recipient_str.trim() {
+        "" => owner,
+        r => parse_address(r)?,
     };
 
     let amount: U256 = parse_native_amount(amount_str.trim(), decimals)?
@@ -540,58 +622,60 @@ fn prepare(
                 "No scanned notes in cache. Press 'r' in Private panel to scan first.".into(),
             )
         })?;
-
     let utxos: Vec<_> = scan_state
         .utxos()
         .iter()
         .filter(|w| !w.is_spent())
         .map(|w| w.utxo.clone())
         .collect();
-
     if utxos.is_empty() {
         return Err(WalletError::Other(
             "No unspent private notes found. Shield tokens first.".into(),
         ));
     }
 
-    let preview = preview_unshield(&utxos, token_addr, recipient, amount, is_unwrap_base)?;
+    let fee_bps = handle.block_on(unshield_fee_bps(&provider, &deployment))?;
+    let preview = preview_unshield(&utxos, token, recipient, amount, false, fee_bps)?;
+    let circuit = circuit_size(&utxos, token, amount)?;
+    let file_on_disk = ProofFiles::offline(profile_dir)?.has(circuit.0, circuit.1);
 
-    let prep = Prepared {
+    Ok(Prepared {
         deployment,
         owner,
-        token: token_addr,
+        network: net.name.clone(),
         symbol,
         decimals,
-        amount,
-        recipient,
-        is_unwrap_base,
-    };
-
-    Ok((prep, preview))
+        preview,
+        circuit,
+        file_on_disk,
+    })
 }
 
 fn units(value: U256, decimals: u8) -> String {
     format_base_units(&value.to_string(), decimals)
 }
 
+/// `25` → `"0.25%"`.
+fn bps_percent(bps: u16) -> String {
+    format!("{}.{:02}%", bps / 100, bps % 100)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy::primitives::U256;
 
-    fn wallet() -> WalletState {
-        WalletState::load(tempfile::tempdir().unwrap().path().join("w.json")).unwrap()
-    }
-
-    fn unlocked_wallet() -> WalletState {
-        let mut w = wallet();
+    /// Wallet in a temp profile dir that lives as long as the returned guard.
+    fn unlocked_wallet() -> (tempfile::TempDir, WalletState) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = WalletState::load(dir.path().join("w.json")).unwrap();
         let mnemonic = vaughan_core::security::hd_wallet::validate_mnemonic(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         )
         .unwrap();
         let password = secrecy::SecretString::from("CorrectHorse9!BatteryStaple".to_string());
         w.create(&password, mnemonic).unwrap();
-        w
+        w.set_active_network("sepolia").unwrap();
+        (dir, w)
     }
 
     fn fee() -> Fee {
@@ -628,230 +712,224 @@ mod tests {
         }))
     }
 
-    #[test]
-    fn form_prefills_native_eth() {
-        let flow = UnshieldFlow::new();
-        let w = unlocked_wallet();
-        let text = flow
-            .lines(&w)
+    fn text(flow: &UnshieldFlow, w: &WalletState) -> String {
+        flow.lines(w)
             .iter()
-            .map(|l| l.to_string())
+            .map(ToString::to_string)
             .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("ETH"));
+            .join("\n")
+    }
+
+    fn eth(tenths: u64) -> U256 {
+        U256::from(tenths) * U256::from(10u64).pow(U256::from(17u64))
+    }
+
+    /// A flow on the preview card: unshield 1.0 of 2.0 WETH to `owner`, 0.25% fee.
+    fn previewed(w: &WalletState, circuit: (usize, usize)) -> UnshieldFlow {
+        let owner = active_address(w).unwrap();
+        let weth = deployment::wrapped_base_token(deployment::SEPOLIA_CHAIN_ID).unwrap();
+        let mut flow = UnshieldFlow::new();
+        flow.prepared = Some(Prepared {
+            deployment: deployment::for_chain(deployment::SEPOLIA_CHAIN_ID).unwrap(),
+            owner,
+            network: "Sepolia".into(),
+            symbol: "WETH".into(),
+            decimals: 18,
+            preview: UnshieldPreview {
+                token: weth,
+                recipient: owner,
+                amount: eth(10),
+                is_unwrap_base: false,
+                input_notes_count: 1,
+                total_input_amount: eth(20),
+                change_amount: eth(10),
+                fee_bps: 25,
+                fee: U256::from(2_500_000_000_000_000u64),
+            },
+            circuit,
+            file_on_disk: false,
+        });
+        flow.stage = Stage::Preview;
+        flow
+    }
+
+    fn proposal(flow: &UnshieldFlow, has_proof: bool) -> UnshieldTransactionProposal {
+        let p = flow.prepared.as_ref().unwrap();
+        UnshieldTransactionProposal {
+            to: p.deployment.contract,
+            calldata: vec![0x12, 0x34],
+            preview: p.preview.clone(),
+            has_proof,
+        }
+    }
+
+    #[test]
+    fn form_prefills_weth() {
+        let (_d, w) = unlocked_wallet();
+        let flow = UnshieldFlow::new();
+        assert!(text(&flow, &w).contains("WETH"));
         assert!(matches!(flow.stage, Stage::Form));
     }
 
     #[test]
-    fn preview_step_refuses_authorizing_unimplemented_prover() {
-        let mut w = unlocked_wallet();
-        let owner: Address = parse_address(w.active_address().unwrap()).unwrap();
-        let weth = deployment::wrapped_base_token(deployment::SEPOLIA_CHAIN_ID).unwrap();
-        let dep = deployment::for_chain(deployment::SEPOLIA_CHAIN_ID).unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-
-        let mut flow = UnshieldFlow::new();
-        let amount = U256::from(15u64) * U256::from(10u64).pow(U256::from(17u64)); // 1.5 ETH
-        let input_amount = U256::from(20u64) * U256::from(10u64).pow(U256::from(17u64)); // 2.0 ETH
-        let change_amount = U256::from(5u64) * U256::from(10u64).pow(U256::from(17u64)); // 0.5 ETH
-
-        flow.prepared = Some(Prepared {
-            deployment: dep,
-            owner,
-            token: weth,
-            symbol: "ETH".into(),
-            decimals: 18,
-            amount,
-            recipient: owner,
-            is_unwrap_base: true,
-        });
-
-        let preview = UnshieldPreview {
-            token: weth,
-            recipient: owner,
-            amount,
-            is_unwrap_base: true,
-            input_notes_count: 1,
-            total_input_amount: input_amount,
-            change_amount,
-        };
-        flow.stage = Stage::Preview(preview);
-
-        // 1. Verify Preview card shows honest preview-only status
-        let preview_text = flow
-            .lines(&w)
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(preview_text.contains("Unshield Preview"));
-        assert!(preview_text.contains("1.5 ETH"));
-        assert!(preview_text.contains("preview-only"));
-
-        // 2. Pressing Enter refuses proof generation and does not estimate gas
-        let outcome = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
-        assert!(matches!(flow.stage, Stage::Preview(_)));
-        assert!(matches!(outcome, KeyOutcome::Consumed));
-        assert!(flow.status.contains("RAILGUN prover not implemented"));
-        assert!(flow.proposal.is_none());
+    fn preview_shows_fee_received_and_linkage() {
+        let (_d, w) = unlocked_wallet();
+        let flow = previewed(&w, (1, 2));
+        let t = text(&flow, &w);
+        assert!(t.contains("Unshield:       1 WETH"), "{t}");
+        assert!(t.contains("RAILGUN fee:    0.0025 WETH (0.25%)"), "{t}");
+        assert!(t.contains("Recipient gets: 0.9975 WETH"), "{t}");
+        assert!(t.contains("your active public wallet"), "{t}");
+        assert!(t.contains("1x2, not on disk"), "{t}");
+        assert!(t.contains("Linkage:"), "{t}");
     }
 
     #[test]
-    fn proofless_proposal_cannot_reach_broadcast_outcome() {
-        let mut w = unlocked_wallet();
-        let owner: Address = parse_address(w.active_address().unwrap()).unwrap();
-        let weth = deployment::wrapped_base_token(deployment::SEPOLIA_CHAIN_ID).unwrap();
-        let dep = deployment::for_chain(deployment::SEPOLIA_CHAIN_ID).unwrap();
+    fn missing_file_asks_before_any_job_then_proves_with_consent() {
+        let (_d, mut w) = unlocked_wallet();
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut flow = previewed(&w, (1, 2));
 
-        let mut flow = UnshieldFlow::new();
-        let amount = U256::from(15u64) * U256::from(10u64).pow(U256::from(17u64));
+        // Enter on the preview: file missing → consent screen, no job yet.
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
+        assert!(matches!(out, KeyOutcome::Consumed));
+        assert!(matches!(flow.stage, Stage::NeedsFile));
+        let t = text(&flow, &w);
+        assert!(t.contains("ipfs.io") && t.contains("IP address"), "{t}");
 
-        flow.prepared = Some(Prepared {
-            deployment: dep,
-            owner,
-            token: weth,
-            symbol: "ETH".into(),
-            decimals: 18,
-            amount,
-            recipient: owner,
-            is_unwrap_base: true,
-        });
+        // Enter again = consent: the proof job may download.
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
+        assert!(matches!(
+            out,
+            KeyOutcome::StartJob(UiJob::ProveUnshield(ref j)) if j.download
+        ));
+        assert!(matches!(flow.stage, Stage::Proving));
+    }
 
-        let preview = UnshieldPreview {
-            token: weth,
-            recipient: owner,
-            amount,
-            is_unwrap_base: true,
-            input_notes_count: 1,
-            total_input_amount: amount,
-            change_amount: U256::ZERO,
+    #[test]
+    fn esc_on_consent_downloads_nothing() {
+        let (_d, mut w) = unlocked_wallet();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut flow = previewed(&w, (1, 2));
+        flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Esc), &mut w, rt.handle());
+        assert!(matches!(out, KeyOutcome::Consumed));
+        assert!(matches!(flow.stage, Stage::Form));
+        assert!(flow.status.contains("nothing was downloaded"));
+    }
+
+    #[test]
+    fn proof_leads_to_gas_estimate_of_the_proven_call() {
+        let (_d, w) = unlocked_wallet();
+        let mut flow = previewed(&w, (1, 2));
+        flow.stage = Stage::Proving;
+        let proved = proposal(&flow, true);
+        flow.apply_job_result(UiJobResult::UnshieldProof(Ok(proved.clone())));
+        assert!(matches!(flow.stage, Stage::EstimatingGas));
+        let Some(UiJob::EstimateEvmFee { tx }) = flow.take_followup() else {
+            panic!("expected a gas estimate");
         };
+        let owner = active_address(&w).unwrap();
+        assert_eq!(tx.from, format!("{owner:#x}"));
+        assert_eq!(tx.to, format!("{:#x}", proved.to));
+        assert_eq!(tx.data.as_deref(), Some("0x1234"));
+        assert_eq!(tx.value, "0");
+    }
 
-        // Construct a proofless proposal (has_proof = false)
-        flow.proposal = Some(UnshieldTransactionProposal {
-            to: dep.relay_adapt_contract.expect("relay adapt"),
-            calldata: vec![0x12, 0x34],
-            preview,
-            has_proof: false,
-        });
-        flow.stage = Stage::Approve(fee());
+    #[test]
+    fn failed_proof_returns_to_the_form_with_the_reason() {
+        let (_d, w) = unlocked_wallet();
+        let mut flow = previewed(&w, (1, 2));
+        flow.stage = Stage::Proving;
+        flow.apply_job_result(UiJobResult::UnshieldProof(Err(
+            WalletError::InvalidTransaction("RAILGUN unshield: amount differs".into()),
+        )));
+        assert!(matches!(flow.stage, Stage::Form));
+        assert!(flow.proposal.is_none());
+        assert!(flow.take_followup().is_none());
+        assert!(flow.status.contains("amount differs"), "{}", flow.status);
+    }
 
-        // Card should display that broadcast is disabled
-        let approve_text = flow
-            .lines(&w)
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(approve_text.contains("Preview only"));
-        assert!(approve_text.contains("Broadcast disabled"));
-
-        // Enter must refuse broadcast, consume the key, and not start a broadcast job
-        let outcome = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
-        assert!(matches!(outcome, KeyOutcome::Consumed));
-        assert!(matches!(flow.stage, Stage::Approve(_)));
-        assert!(flow.status.contains("preview-only"));
+    #[test]
+    fn proof_arriving_after_cancel_is_ignored() {
+        let (_d, mut w) = unlocked_wallet();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut flow = previewed(&w, (1, 2));
+        flow.stage = Stage::Proving;
+        flow.handle_key(KeyEvent::from(KeyCode::Esc), &mut w, rt.handle());
+        let proved = proposal(&flow, true);
+        flow.apply_job_result(UiJobResult::UnshieldProof(Ok(proved)));
+        assert!(matches!(flow.stage, Stage::Form));
+        assert!(flow.proposal.is_none());
         assert!(flow.take_followup().is_none());
     }
 
     #[test]
-    fn proved_proposal_can_broadcast_with_fee() {
-        let mut w = unlocked_wallet();
-        let owner: Address = parse_address(w.active_address().unwrap()).unwrap();
-        let weth = deployment::wrapped_base_token(deployment::SEPOLIA_CHAIN_ID).unwrap();
-        let dep = deployment::for_chain(deployment::SEPOLIA_CHAIN_ID).unwrap();
+    fn proved_proposal_broadcasts_with_fee() {
+        let (_d, mut w) = unlocked_wallet();
         let rt = tokio::runtime::Runtime::new().unwrap();
-
-        let mut flow = UnshieldFlow::new();
-        let amount = U256::from(15u64) * U256::from(10u64).pow(U256::from(17u64));
-
-        flow.prepared = Some(Prepared {
-            deployment: dep,
-            owner,
-            token: weth,
-            symbol: "ETH".into(),
-            decimals: 18,
-            amount,
-            recipient: owner,
-            is_unwrap_base: true,
-        });
-
-        let preview = UnshieldPreview {
-            token: weth,
-            recipient: owner,
-            amount,
-            is_unwrap_base: true,
-            input_notes_count: 1,
-            total_input_amount: amount,
-            change_amount: U256::ZERO,
-        };
-
-        // Proved proposal (has_proof = true)
-        flow.proposal = Some(UnshieldTransactionProposal {
-            to: dep.relay_adapt_contract.expect("relay adapt"),
-            calldata: vec![0x12, 0x34],
-            preview,
-            has_proof: true,
-        });
+        let mut flow = previewed(&w, (1, 2));
+        flow.proposal = Some(proposal(&flow, true));
         flow.stage = Stage::Approve(fee());
+        let t = text(&flow, &w);
+        assert!(t.contains("Recipient gets: 0.9975 WETH"), "{t}");
+        assert!(t.contains("Gas fee:        0.0001 ETH"), "{t}");
+        assert!(t.contains("Enter signs and broadcasts"), "{t}");
 
-        // Enter on Approve card broadcasts with fee
-        let outcome = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
         assert!(matches!(flow.stage, Stage::Broadcasting));
         assert!(matches!(
-            outcome,
+            out,
             KeyOutcome::StartJob(UiJob::SendEvmWithFee { ref fee, .. }) if fee.total == "0.0001 ETH"
         ));
-
-        // Send receipt arrives -> Done
         flow.apply_job_result(sent("0xunshield_hash"));
-        assert!(matches!(flow.stage, Stage::Done(_)));
-        let done_text = flow
-            .lines(&w)
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(done_text.contains("Unshield sent: 0xunshield_hash"));
+        assert!(text(&flow, &w).contains("Unshield sent: 0xunshield_hash"));
     }
 
     #[test]
-    fn esc_cancels_at_preview_card_without_keys_touched() {
-        let mut w = unlocked_wallet();
-        let owner: Address = parse_address(w.active_address().unwrap()).unwrap();
-        let weth = deployment::wrapped_base_token(deployment::SEPOLIA_CHAIN_ID).unwrap();
-        let dep = deployment::for_chain(deployment::SEPOLIA_CHAIN_ID).unwrap();
+    fn proofless_proposal_cannot_broadcast() {
+        let (_d, mut w) = unlocked_wallet();
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut flow = previewed(&w, (1, 2));
+        flow.proposal = Some(proposal(&flow, false));
+        flow.stage = Stage::Approve(fee());
+        assert!(text(&flow, &w).contains("broadcast disabled"));
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
+        assert!(matches!(out, KeyOutcome::Consumed));
+        assert!(matches!(flow.stage, Stage::Approve(_)));
+        assert!(flow.take_followup().is_none());
+    }
 
-        let mut flow = UnshieldFlow::new();
-        let amount = U256::from(10u64).pow(U256::from(18u64));
-        flow.prepared = Some(Prepared {
-            deployment: dep,
-            owner,
-            token: weth,
-            symbol: "ETH".into(),
-            decimals: 18,
-            amount,
-            recipient: owner,
-            is_unwrap_base: true,
-        });
-
-        let preview = UnshieldPreview {
-            token: weth,
-            recipient: owner,
-            amount,
-            is_unwrap_base: true,
-            input_notes_count: 1,
-            total_input_amount: amount,
-            change_amount: U256::ZERO,
-        };
-        flow.stage = Stage::Preview(preview);
-
-        // Pressing Esc cancels back to Form
-        let outcome = flow.handle_key(KeyEvent::from(KeyCode::Esc), &mut w, rt.handle());
+    #[test]
+    fn broadcast_refused_when_the_wallet_changed() {
+        let (_d, mut w) = unlocked_wallet();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut flow = previewed(&w, (1, 2));
+        flow.proposal = Some(proposal(&flow, true));
+        flow.stage = Stage::Approve(fee());
+        // The preview was made for another public wallet.
+        flow.prepared.as_mut().unwrap().owner = Address::repeat_byte(9);
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Enter), &mut w, rt.handle());
+        assert!(matches!(out, KeyOutcome::Consumed));
         assert!(matches!(flow.stage, Stage::Form));
-        assert!(matches!(outcome, KeyOutcome::Consumed));
-        assert!(flow.status.contains("Cancelled"));
+        assert!(flow.status.contains("changed since the preview"));
+    }
+
+    #[test]
+    fn esc_on_preview_uses_no_keys() {
+        let (_d, mut w) = unlocked_wallet();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut flow = previewed(&w, (1, 2));
+        let out = flow.handle_key(KeyEvent::from(KeyCode::Esc), &mut w, rt.handle());
+        assert!(matches!(out, KeyOutcome::Consumed));
+        assert!(matches!(flow.stage, Stage::Form));
+        assert!(flow.status.contains("no keys were used"));
+    }
+
+    #[test]
+    fn bps_formats_as_percent() {
+        assert_eq!(bps_percent(25), "0.25%");
+        assert_eq!(bps_percent(100), "1.00%");
+        assert_eq!(bps_percent(0), "0.00%");
     }
 }

@@ -10,6 +10,13 @@ default features, clippy `-D warnings` both ways, fmt; Singlepass absent from
 `cargo tree --no-default-features`). Patches 02, 03 and 07 no longer apply to
 `main` (64 commits past our pin) and need the same rebase before sending.
 
+**Status (2026-12-08):** 01 sent as [railgun-rust#5](https://github.com/triamazikamno/railgun-rust/pull/5).
+02 and 03 rebased onto `f5b1821` (02 is now just the `Drop` impl, since upstream
+already depends on `zeroize`) and sent together as
+[railgun-rust#6](https://github.com/triamazikamno/railgun-rust/pull/6)
+(`cargo test -p railgun-wallet` 123 passed, clippy, fmt). 07 superseded by
+upstream `e9a0e74`.
+
 The other patches are based on the pinned commit
 `b61fca7e2476dc3e5f89463fcef97f53661890e6`, apply independently, and were
 checked with `cargo check --workspace --all-targets`, `cargo test -p railgun-wallet`

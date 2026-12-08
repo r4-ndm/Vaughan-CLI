@@ -159,8 +159,8 @@ pub(crate) fn poll_tx_status(
     })
 }
 
-/// History's jobs (statuses, stuck-nonce check, cancel / speed-up), routed here so
-/// `App::spawn_job` stays within its size budget.
+/// History's jobs (statuses, one tx's status, stuck-nonce check, cancel /
+/// speed-up), routed here so `App::spawn_job` stays within its size budget.
 pub(crate) fn history_job(
     wallet: &Arc<Mutex<WalletState>>,
     handle: &Handle,
@@ -171,6 +171,7 @@ pub(crate) fn history_job(
             refresh_broadcast_statuses(wallet, handle, hashes)
         }
         UiJob::ReplaceBroadcast { entry, kind } => replace_broadcast(wallet, handle, entry, kind),
+        UiJob::PollTxStatus { tx_hash } => poll_tx_status(wallet, handle, tx_hash),
         other => {
             debug_assert!(matches!(other, UiJob::FindStuckNonce));
             find_stuck_nonce(wallet, handle)

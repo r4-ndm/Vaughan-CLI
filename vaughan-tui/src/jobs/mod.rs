@@ -11,6 +11,8 @@ pub mod dca;
 pub(crate) mod dex;
 pub mod lp;
 pub(crate) mod mcp;
+#[cfg(feature = "railgun")]
+pub(crate) mod railgun;
 pub(crate) mod refresh;
 pub(crate) mod send;
 
@@ -249,6 +251,9 @@ pub enum UiJob {
     },
     /// MCP file-queue approve: sign + broadcast off the UI thread.
     McpQueuedApprove(mcp::McpApproveJob),
+    /// Prove a previewed RAILGUN unshield locally (seconds of CPU).
+    #[cfg(feature = "railgun")]
+    ProveUnshield(railgun::ProveUnshield),
 }
 
 /// Cached need-to-know strip shared across every unlocked screen.
@@ -416,6 +421,10 @@ pub enum UiJobResult {
     },
     /// Post-burn entitlement scan (true = unlocked).
     AssistBurnVerify(Result<bool, WalletError>),
+    /// [`UiJob::ProveUnshield`]: a proven, checked unshield ready for the
+    /// gas estimate and the approval card.
+    #[cfg(feature = "railgun")]
+    UnshieldProof(Result<vaughan_railgun::transact::UnshieldTransactionProposal, WalletError>),
 }
 
 /// Successful off-thread unlock: derived accounts plus the session mode picked

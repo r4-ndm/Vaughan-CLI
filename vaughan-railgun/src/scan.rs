@@ -25,6 +25,7 @@ use broadcaster_core::contracts::railgun::{
 use broadcaster_core::deployment::RailgunDeployment;
 use broadcaster_core::notes::Note;
 use broadcaster_core::utxo::WalletUtxo;
+use merkletree::tree::MerkleForest;
 use railgun_wallet::scan::{parse_wallet_delta_from_logs, WalletLogDelta};
 use vaughan_core::error::WalletError;
 
@@ -99,6 +100,10 @@ pub struct ScanState {
     /// Newest block known to hold RAILGUN events (any wallet's). A resumed
     /// scan checks the RPC serves logs there instead of at deployment.
     pub(crate) last_log_block: Option<u64>,
+    /// Every commitment the contract has inserted, from the same logs. Spends
+    /// need Merkle proofs for our notes, which need the whole tree, not just
+    /// our leaves. Its root is checked on-chain before any proof is built.
+    pub(crate) forest: MerkleForest,
 }
 
 impl ScanState {
@@ -111,6 +116,7 @@ impl ScanState {
             next_block: deployment.deployment_block,
             utxos: Vec::new(),
             last_log_block: None,
+            forest: MerkleForest::new(),
         }
     }
 
@@ -130,6 +136,12 @@ impl ScanState {
     #[must_use]
     pub fn utxos(&self) -> &[WalletUtxo] {
         &self.utxos
+    }
+
+    /// The contract's commitment trees as scanned so far.
+    #[must_use]
+    pub fn forest(&self) -> &MerkleForest {
+        &self.forest
     }
 
     /// Remember `block` as the newest block known to hold RAILGUN events.
@@ -228,6 +240,10 @@ pub async fn scan<P: Provider>(
             }
         };
         if !logs.is_empty() {
+            state
+                .forest
+                .apply_commitment_updates_from_logs(&logs)
+                .map_err(|e| WalletError::Other(format!("RAILGUN commitment tree: {e}")))?;
             let delta = decode_with_timestamps(provider, &logs, account).await?;
             state.apply(delta, account.viewing());
             state.note_log_block(logs.iter().filter_map(|l| l.block_number).max());
@@ -394,7 +410,7 @@ pub(crate) mod tests {
         RailgunAccount::from_seed(&seed, index).unwrap()
     }
 
-    fn rpc_log(data: LogData, block: u64) -> Log {
+    pub(crate) fn rpc_log(data: LogData, block: u64) -> Log {
         Log {
             inner: alloy::primitives::Log {
                 address: for_chain(SEPOLIA_CHAIN_ID).unwrap().contract,
@@ -604,6 +620,49 @@ pub(crate) mod tests {
             state.utxos()[0].utxo.source.block_timestamp,
             1_700_000_000 + start + 10
         );
+    }
+
+    /// The forest holds every commitment, other wallets' included (Merkle
+    /// proofs for our notes need the whole tree), and matches upstream's own
+    /// forest built from the same logs.
+    #[tokio::test]
+    async fn forest_holds_every_commitment() {
+        let me = account(0);
+        let other = account(1);
+        let deployment = for_chain(SEPOLIA_CHAIN_ID).unwrap();
+        let start = deployment.deployment_block;
+        let logs = vec![
+            shield_log(&me, 9, 0, start + 10),
+            shield_log(&other, 5, 1, start + 11),
+        ];
+        let asserter = Asserter::new();
+        let provider = ProviderBuilder::new().connect_mocked_client(asserter.clone());
+        asserter.push_success(&format!("{:#x}", start + 99));
+        // History probe, then the one chunk.
+        asserter.push_success(&vec![nullified_log(U256::from(1), start + 2)]);
+        asserter.push_success(&logs);
+
+        let mut state = ScanState::new(&deployment);
+        let options = ScanOptions {
+            chunk: 100,
+            min_chunk: 50,
+            confirmations: 0,
+        };
+        scan(&provider, &deployment, &me, &mut state, options, |_, _| {
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(state.utxos().len(), 1, "only our note is a UTXO");
+        assert_eq!(
+            state.forest().leaf_count(),
+            2,
+            "both commitments are leaves"
+        );
+        let mut expected = MerkleForest::new();
+        expected.apply_commitment_updates_from_logs(&logs).unwrap();
+        assert_eq!(state.forest().computed_roots(), expected.computed_roots());
     }
 
     /// vaughan-core's approval-card ABI decodes railgun-rust's own calldata.
@@ -858,6 +917,24 @@ pub(crate) mod tests {
         for t in balances(&state).tokens {
             println!("  {:#x}: {} raw in {} note(s)", t.token, t.amount, t.notes);
         }
+        assert_forest_roots_on_chain(&provider, &deployment, &state).await;
+    }
+
+    /// Every scanned tree's root must be one the contract recorded.
+    async fn assert_forest_roots_on_chain<P: Provider>(
+        provider: &P,
+        deployment: &RailgunDeployment,
+        state: &ScanState,
+    ) {
+        let counts = state.forest().tree_leaf_counts();
+        assert!(!counts.is_empty(), "scan found no commitments");
+        for (tree, leaves) in counts {
+            let root =
+                crate::transact::verify_forest_root(provider, deployment, state.forest(), tree)
+                    .await
+                    .unwrap();
+            println!("  tree {tree}: {leaves} leaves, root {root:#x} is on-chain");
+        }
     }
 
     /// Live, slow: full PulseChain scan of the forked Ethereum RAILGUN, from
@@ -900,6 +977,7 @@ pub(crate) mod tests {
             state.utxos().len(),
             state.last_log_block
         );
+        assert_forest_roots_on_chain(&provider, &deployment, &state).await;
     }
 
     #[tokio::test]
