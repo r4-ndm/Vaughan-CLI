@@ -698,7 +698,11 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [ ] POI aggregator serves Sepolia (Gate 2)
 - [ ] Phase 3: Merkle-root verification, prover (private module cache dir), POI, two-step send/unshield, linkage warning — Gate 3 (+ licence blocker cleared) before mainnet
   - [x] Foundations (2026-11-04): on-chain Merkle root history verification (`verify_merkle_root`), owner-only prover cache dir (`0700`), proofless UTXO selection and preview (`preview_unshield`), ephemeral `SpendingAccount` (zeroized on drop), proposal generation (`create_unshield_proposal`), two-step unshield flow in TUI (`UnshieldFlow`, `u` key in Private panel) adhering strictly to CLAUDE.md Rule 5; unit tests
-  - [ ] Measure Cranelift compile time / memory for the 13×13 POI witness (the Singlepass replacement)
+  - [x] Measure Cranelift compile time / memory for the 13×13 POI witness (2026-12-08): 0.37 s / 280 MB on 16 cores, 2.4 s on 1 core; no worse than the transact 13x01 witness already on Cranelift, module cached → Cranelift is fine (go/no-go doc → Licences)
+  - [x] Rebase Singlepass patch 01 onto upstream `main` `f5b1821` (2026-12-08): 123 tests pass with and without default features
+  - [x] Send patch 01 upstream: [triamazikamno/railgun-rust#5](https://github.com/triamazikamno/railgun-rust/pull/5) (2026-12-08, from fork `r4-ndm/railgun-rust` branch `optional-singlepass`)
+  - [ ] After #5 merges (or via the fork): bump the pin and set `default-features = false` on `railgun-wallet`
+  - [ ] Rebase patches 02 / 03 / 07 onto upstream `main` (no longer apply)
 - [ ] Phase 4: Waku broadcasters — separate go/no-go
 
 ## Later — DeFi AI king / Coinbase compete (deferred)

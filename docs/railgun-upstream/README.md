@@ -4,7 +4,13 @@ Patches and issue drafts for [`triamazikamno/railgun-rust`](https://github.com/t
 and one dependency, prepared during RAILGUN Phase 0 (see `docs/decisions/railgun-go-no-go.md`).
 These are contributions **to** upstream; nothing here is compiled into Vaughan.
 
-All patches are based on the pinned commit
+Patch 01 was **rebased 2026-12-08 onto upstream `main` `f5b18218b59f040b611ff6fe7bc14fd34423c412`**
+(applies cleanly there; `cargo test -p railgun-wallet` 123 passed with and without
+default features, clippy `-D warnings` both ways, fmt; Singlepass absent from
+`cargo tree --no-default-features`). Patches 02, 03 and 07 no longer apply to
+`main` (64 commits past our pin) and need the same rebase before sending.
+
+The other patches are based on the pinned commit
 `b61fca7e2476dc3e5f89463fcef97f53661890e6`, apply independently, and were
 checked with `cargo check --workspace --all-targets`, `cargo test -p railgun-wallet`
 (107 passed), `cargo clippy -p railgun-wallet --all-targets -D warnings` and
@@ -45,8 +51,17 @@ File: `01-optional-singlepass.patch`
 > Tested: `cargo test -p railgun-wallet` with and without default features
 > (107 passed each), clippy `-D warnings`, fmt, `cargo check --workspace`.
 >
-> Question: was Singlepass chosen for compile time/memory on the large circuit?
-> If so, roughly how slow is Cranelift there? (We'll measure on our side too.)
+> Measured compile of the `POI_13x13` witness wasm (4.8 MB), wasmer 6.1:
+>
+> | | Cranelift | Singlepass |
+> |---|---|---|
+> | 16 cores | 0.37 s, 280 MB peak RSS | 0.07 s, 77 MB |
+> | 1 core | 2.4 s, 92 MB | 0.33 s, 61 MB |
+>
+> For scale, the transact `13x01` witness, already on Cranelift, takes 0.38 s /
+> 340 MB (16 cores) and 3.1 s (1 core), and the compiled module is cached, so
+> Cranelift on the POI circuit is a one-off cost no worse than what wallets
+> already pay. Was Singlepass chosen for another reason we should know about?
 
 ## 02 — railgun-wallet: zeroize the spending key when WalletKeys is dropped
 
