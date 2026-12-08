@@ -286,10 +286,16 @@ multi-proof batches are refused with a clear message, not attempted.
   (ignored test `live_real_proof_passes_the_check`).
 - **Proving files.** The preview says whether the needed circuit is on disk;
   if not, a consent screen (same text as prefetch) comes before the job.
-- **Not checked yet:** that change notes pay us (upstream builds them to our
-  address; decrypting them back is a later hardening step), and that the
-  cached notes are still unspent (a spent one makes gas estimation revert, so
-  the card never appears).
+- **Change pays us.** `check_change_outputs` decrypts every change output in
+  the calldata with our viewing key (railgun-rust's own scanner path: shared
+  key from the blinded sender key, `Note::decrypt_v2`) and requires its
+  commitment to equal the on-chain commitment, its token to match, and the
+  total to equal the previewed change. The hash match is the proof: decryption
+  alone computes the recipient from *our* key. Shared key and `random` are
+  zeroized after use. Tested on a real proof, including a valid ciphertext
+  paired with a different commitment (only the hash check refuses it).
+- **Not checked before signing:** that the cached notes are still unspent (a
+  spent one makes gas estimation revert, so the card never appears).
 
 ## Pin-bump procedure
 

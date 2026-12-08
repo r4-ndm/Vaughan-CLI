@@ -11,7 +11,10 @@
 //! 3. [`check_unshield_call`] decodes the exact calldata that will be signed
 //!    and requires it to be one normal unshield of the requested token and
 //!    amount to the requested recipient, bound to this chain and contract.
-//! 4. Every Merkle root the proof used is looked up in the contract's root
+//! 4. [`check_change_outputs`] decrypts every change output in that calldata
+//!    with our viewing key and requires it to hash to the on-chain commitment:
+//!    the change provably pays us, in this token, the previewed amount.
+//! 5. Every Merkle root the proof used is looked up in the contract's root
 //!    history, so a lying RPC can't make us sign a proof the chain will reject.
 //!
 //! Scope for now: single-proof unshields only (1–10 notes in one tree), ERC-20
@@ -24,9 +27,13 @@ use alloy::providers::Provider;
 use alloy::sol;
 use alloy::sol_types::SolCall;
 use broadcaster_core::contracts::railgun::transactCall;
+use broadcaster_core::crypto::railgun::ViewingKeyData;
+use broadcaster_core::crypto::shared_key::shared_symmetric_key;
+use broadcaster_core::notes::Note;
 use broadcaster_core::utxo::Utxo;
 use merkletree::tree::MerkleForest;
 use vaughan_core::error::WalletError;
+use zeroize::Zeroize;
 
 use crate::deployment::RailgunDeployment;
 use crate::proving::ProofFiles;
@@ -170,6 +177,72 @@ pub fn check_unshield_call(
     })
 }
 
+/// Require every change output in a `transact` call to pay the wallet with
+/// `viewing` keys, in `token`, adding up to exactly `change`.
+///
+/// Follows railgun-rust's own scanner: derive the shared key from the
+/// output's blinded sender key, decrypt, then accept only if the note's
+/// commitment equals the commitment the proof puts on-chain. Decryption alone
+/// proves nothing (the recipient key is computed from *our* master key); the
+/// hash match is what shows the note was built for us. Pure: no network.
+///
+/// # Errors
+/// `InvalidTransaction` when an output isn't ours, is another token, or the
+/// total differs from `change`; also on calldata [`check_unshield_call`] would
+/// refuse.
+pub fn check_change_outputs(
+    viewing: &ViewingKeyData,
+    calldata: &[u8],
+    token: Address,
+    change: U256,
+) -> Result<(), WalletError> {
+    let bad = |what: &str| WalletError::InvalidTransaction(format!("RAILGUN change: {what}"));
+    let call = transactCall::abi_decode(calldata).map_err(|_| bad("calldata isn't `transact`"))?;
+    let [tx] = call._transactions.as_slice() else {
+        return Err(bad("expected exactly one proof"));
+    };
+    let outputs = &tx.boundParams.commitmentCiphertext;
+    // The unshield is the last commitment; the ones before it are change.
+    let Some((_unshield, change_commitments)) = tx.commitments.split_last() else {
+        return Err(bad("proof has no outputs"));
+    };
+    if change_commitments.len() != outputs.len() {
+        return Err(bad("change outputs don't match their ciphertexts"));
+    }
+    let token_hash = U256::from_be_slice(token.as_slice());
+    let mut total = U256::ZERO;
+    for (commitment, out) in change_commitments.iter().zip(outputs) {
+        let not_ours = || bad("an output doesn't pay this wallet");
+        let mut shared =
+            shared_symmetric_key(&viewing.viewing_private_key, &out.blindedSenderViewingKey.0)
+                .map_err(|_| not_ours())?;
+        let decrypted = Note::decrypt_v2(
+            &out.ciphertext,
+            &out.memo,
+            &shared,
+            viewing.master_public_key,
+        );
+        shared.zeroize();
+        let mut note = decrypted.map_err(|_| not_ours())?;
+        let ours = B256::from(note.commitment().to_be_bytes()) == *commitment;
+        let (note_token, value) = (note.token_hash, note.value);
+        note.random.zeroize();
+        if !ours {
+            return Err(not_ours());
+        }
+        if note_token != token_hash {
+            return Err(bad("an output is another token"));
+        }
+        total = total
+            .checked_add(value)
+            .ok_or_else(|| bad("value overflow"))?;
+    }
+    if total != change {
+        return Err(bad("amount differs from the preview"));
+    }
+    Ok(())
+}
+
 /// Build and prove the unshield in `preview`, check it, and confirm its
 /// Merkle root on-chain.
 ///
@@ -236,17 +309,28 @@ async fn prove_and_check(
             &files.prover(),
         )
         .await;
+    // Checks run while the viewing key is still at hand; all keys drop after.
+    let checked = plan
+        .map_err(|e| WalletError::Other(format!("RAILGUN proof: {e}")))
+        .and_then(|plan| {
+            let checked = check_unshield_call(
+                deployment,
+                plan.call.to,
+                &plan.call.data,
+                preview.token,
+                preview.recipient,
+                preview.amount,
+            )?;
+            check_change_outputs(
+                &spender.wallet_keys().viewing,
+                &plan.call.data,
+                preview.token,
+                preview.change_amount,
+            )?;
+            Ok((plan, checked))
+        });
     drop(spender);
-    let plan = plan.map_err(|e| WalletError::Other(format!("RAILGUN proof: {e}")))?;
-
-    let checked = check_unshield_call(
-        deployment,
-        plan.call.to,
-        &plan.call.data,
-        preview.token,
-        preview.recipient,
-        preview.amount,
-    )?;
+    let (plan, checked) = checked?;
     Ok((
         UnshieldTransactionProposal::from_plan(&plan, preview),
         checked,
@@ -387,6 +471,41 @@ mod tests {
         }
     }
 
+    fn viewing(seed: u8) -> SpendingAccount {
+        SpendingAccount::from_seed(&[seed; 64], 0).unwrap()
+    }
+
+    fn change(txs: Vec<Transaction>, amount: u64) -> String {
+        let keys = viewing(42);
+        match check_change_outputs(
+            &keys.wallet_keys().viewing,
+            &data(txs),
+            TOKEN,
+            U256::from(amount),
+        ) {
+            Ok(()) => "ok".into(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn change_check_offline_cases() {
+        // A ciphertext that isn't ours (here: all zeros) is refused.
+        assert!(change(vec![tx()], 500).contains("doesn't pay this wallet"));
+        // Exact spend: only the unshield commitment, no change.
+        let mut exact = tx();
+        exact.commitments.truncate(1);
+        exact.boundParams.commitmentCiphertext.clear();
+        assert_eq!(change(vec![exact.clone()], 0), "ok");
+        // ...but a promised change that isn't there is refused.
+        assert!(change(vec![exact], 1).contains("amount differs"));
+        // Outputs and ciphertexts must pair up.
+        let mut extra = tx();
+        extra.commitments.push(B256::ZERO);
+        assert!(change(vec![extra], 0).contains("don't match"));
+        assert!(change(vec![tx(), tx()], 0).contains("exactly one"));
+    }
+
     fn utxo(amount: u64, position: u64) -> Utxo {
         let note = Note {
             token_hash: U256::from_be_slice(TOKEN.as_slice()),
@@ -472,5 +591,38 @@ mod tests {
         assert_eq!(checked.merkle_root, B256::from(root.to_be_bytes()));
         assert_eq!(checked.nullifiers, 1);
         assert!(files.has(1, 2));
+
+        // prove_and_check already accepted the real change output (600 of
+        // 1000). Independently: our keys and the exact change pass; another
+        // wallet's keys, or a change 1 unit off, are refused.
+        let ours = viewing(42);
+        let other = viewing(43);
+        let check = |keys: &SpendingAccount, change: u64| {
+            check_change_outputs(
+                &keys.wallet_keys().viewing,
+                &proposal.calldata,
+                TOKEN,
+                U256::from(change),
+            )
+        };
+        check(&ours, 600).unwrap();
+        let e = check(&other, 600).unwrap_err().to_string();
+        assert!(e.contains("doesn't pay this wallet"), "{e}");
+        let e = check(&ours, 601).unwrap_err().to_string();
+        assert!(e.contains("amount differs"), "{e}");
+
+        // Same valid ciphertext, but the on-chain commitment it's paired with
+        // differs: decryption succeeds, so only the hash match can refuse it.
+        let mut call = transactCall::abi_decode(&proposal.calldata).unwrap();
+        call._transactions[0].commitments[0] = B256::repeat_byte(0x55);
+        let e = check_change_outputs(
+            &ours.wallet_keys().viewing,
+            &call.abi_encode(),
+            TOKEN,
+            U256::from(600u64),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("doesn't pay this wallet"), "{e}");
     }
 }
