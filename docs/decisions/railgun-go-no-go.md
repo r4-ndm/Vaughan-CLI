@@ -17,8 +17,10 @@
   does (`HMAC-SHA512("babyjubjub seed")`, `m/44'/1984'/0'/0'/i'` spend,
   `m/420'/1984'/0'/0'/i'` view) and its JS-parity fixtures pass. That
   incompatibility is what blocked Kohaku-rs.
-- Not on PulseChain. Supported: Ethereum 1, BNB 56, Polygon 137, Arbitrum
-  42161, plus Ethereum Sepolia 11155111 for testnet-first work.
+- Supported: Ethereum 1, BNB 56, Polygon 137, Arbitrum 42161, plus Ethereum
+  Sepolia 11155111 for testnet-first work. PulseChain 369 is **view-only**: no
+  RAILGUN deployment of its own, but a frozen copy of Ethereum's from the
+  May 2023 fork (see "PulseChain (forked copy)").
 
 ## Phase 0 verification (2026-10-02)
 
@@ -120,6 +122,38 @@ ERC-20 and native ETH (wrap-and-shield via RelayAdapt multicall).
 | Cards | `RAILGUN_SHIELD` message → approve (if ERC-20 and needed) → shield. Each shows wallet, network and gas; Esc at any card signs nothing. Reuses the Dex allowance / estimate / send jobs |
 | Tests | Key parity, fee rounding, plan validation (zero, >uint120, fee ≥ 100%, mainnet refused); native wrap-and-shield multicall encoding and recipient verification; offline TUI walk through cards with a real signature for both ERC-20 and native ETH; live `shieldFee()` read in `live-smoke.yml` |
 | Gate 2 still needs | Manual Sepolia shield → confirm → rescan shows the note; POI aggregator check on Sepolia |
+
+## PulseChain (forked copy) — checked 2026-12-08
+
+PulseChain copied Ethereum's state at block 17 233 000 (May 2023), after
+RAILGUN's Ethereum deployment, so the contracts exist on 369 unmaintained.
+
+| Item | Finding (on-chain, `rpc.pulsechain.com`) |
+|---|---|
+| Proxy `0xfa7093cd…a4b9` | Present, not paused, `shieldFee()` = 25 bp, tree 0 with 10 883 leaves (all copied from Ethereum) |
+| Implementation (EIP-1967) | `0xc0bef2d373a1efade8b952f33c1370e486f209cc`: pre-fork version; Ethereum has since moved to `0xd662c4…` |
+| Activity since the fork | **None**: 0 proxy events from 17 233 000 to 28 255 764 |
+| RPC history | PulseChain's RPC serves Ethereum's pre-fork logs, so a full scan works from the Ethereum deployment block |
+| RelayAdapt | Only pre-fork ones (`0x22af…`, `0xc3f2…`, `0x4025ee…`). The newest's `wBase()` is `0xC02a…` (forked WETH9 on PulseChain, not WPLS); `0xAc9f…` and the 7702 delegates don't exist |
+| Proxy admin | `0x4f8e20…`: the forked RAILGUN governance contract, unmaintained on PulseChain |
+| Testnet 943 | Also has a copy, on an older implementation (`0x321617…`), so not a faithful rehearsal of 369 |
+
+Policy: **view-only** (balances; no 0zk receive address, no shield). Before
+anything that moves funds on 369:
+
+1. Governance audit: who can pass an upgrade of the proxy (forked RAIL voting
+   power, quorum) — an upgrade could drain the pool.
+2. Privacy warning: no other users, so shield/unshield timing and amounts link
+   trivially.
+3. ABI check of `shield` / `wrapBase` / `multicall` against the frozen 2023
+   contracts (Anvil fork of 369), and `0xC02a…` labelled as wrapped PLS.
+4. Phase 3 spending works (Railway doesn't support PulseChain, so it can't recover funds).
+
+Deploying our own RAILGUN instead was ruled out (2026-12-08): the official
+contracts are `UNLICENSED` (no right to redeploy), a new pool has no
+anonymity set, and running relayers is a custodial, legally exposed business.
+Strategy: be the best wallet for whichever pool wins (TASKS.md → "RAILGUN
+strategy").
 
 ## Threat model
 

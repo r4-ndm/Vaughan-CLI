@@ -851,6 +851,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// Live, slow: full PulseChain scan of the forked Ethereum RAILGUN, from
+    /// the pre-fork deployment block (served by PulseChain's own RPC) to head.
+    #[tokio::test]
+    #[ignore = "network: PulseChain RPC, several minutes"]
+    async fn live_pulsechain_full_scan() {
+        use crate::deployment::PULSECHAIN_CHAIN_ID;
+        let url = std::env::var("RAILGUN_PULSECHAIN_RPC")
+            .unwrap_or_else(|_| "https://rpc.pulsechain.com".into());
+        let provider = connect(&url).unwrap();
+        let deployment = for_chain(PULSECHAIN_CHAIN_ID).unwrap();
+        check_history(&provider, &deployment, None).await.unwrap();
+        let mut state = ScanState::new(&deployment);
+        let started = std::time::Instant::now();
+        scan(
+            &provider,
+            &deployment,
+            &account(0),
+            &mut state,
+            ScanOptions::default(),
+            |_, p| {
+                println!(
+                    "{} / {} after {:?}",
+                    p.scanned_to,
+                    p.target,
+                    started.elapsed()
+                );
+                ControlFlow::Continue(())
+            },
+        )
+        .await
+        .unwrap();
+        let head = provider.get_block_number().await.unwrap();
+        assert!(state.next_block() > head.saturating_sub(10));
+        println!(
+            "full scan to {} in {:?}: {} notes, newest RAILGUN log block {:?}",
+            state.next_block(),
+            started.elapsed(),
+            state.utxos().len(),
+            state.last_log_block
+        );
+    }
+
     #[tokio::test]
     async fn callback_can_stop_the_scan() {
         let me = account(0);
