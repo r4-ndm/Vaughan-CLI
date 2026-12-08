@@ -712,7 +712,7 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [x] Rebase Singlepass patch 01 onto upstream `main` `f5b1821` (2026-12-08): 123 tests pass with and without default features
   - [x] Send patch 01 upstream: [triamazikamno/railgun-rust#5](https://github.com/triamazikamno/railgun-rust/pull/5) (2026-12-08, from fork `r4-ndm/railgun-rust` branch `optional-singlepass`)
   - [ ] After #5 merges (or via the fork): bump the pin and set `default-features = false` on `railgun-wallet`
-  - [ ] Rebase patches 02 / 03 onto upstream `main` (07 superseded upstream by `e9a0e74`)
+  - [x] Rebase patches 02 / 03 onto upstream `main` and send: [railgun-rust#6](https://github.com/triamazikamno/railgun-rust/pull/6) (2026-12-08; 07 superseded upstream by `e9a0e74`)
 - [ ] Phase 4: Waku broadcasters — separate go/no-go
 
 ## Later — DeFi AI king / Coinbase compete (deferred)
