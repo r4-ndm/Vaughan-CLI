@@ -219,6 +219,31 @@ Not integrated. Before Vaughan adds it (even view-only):
 | Hidden protocol fee | Contract basis-points fee shown on every shield/unshield card |
 | Licence (Singlepass BUSL) | Release blocked until removed (see Licences) |
 
+## Proving files: consent and prefetch (decided 2026-12-08)
+
+Proofs need RAILGUN's circuit files (wasm + zkey, 93 sizes, 4–29 MB each,
+~1.06 GB in total, compressed). railgun-rust fetches them lazily from public IPFS gateways
+(`dweb.link`, `ipfs.io`, `ipfs.filebase.io`, `gateway.pinata.cloud`) and checks
+each against hashes compiled into the pinned rev, so a gateway can't tamper
+with them. A gateway does see your IP, when you fetch, and which circuit size
+(roughly how many notes you spend).
+
+Decision (user, "middle ground"):
+
+- **Ask first.** Nothing downloads without a confirm screen naming the gateways
+  and what they see. Enforced technically: without consent Vaughan hands the
+  prover an `ArtifactSource` with **no gateways**, so it cannot reach the network.
+- **Optional prefetch of common sizes.** One action fetches the circuits for
+  unshields spending 1–3 notes (with and without change) ahead of time, so for
+  most spends the download isn't tied to the moment you spend.
+- Larger sizes download on demand, behind the same confirm.
+- Own gateway / local IPFS node: later (Phase 4, when broadcasters remove the
+  on-chain address link that currently dominates the timing leak).
+
+Files and the prover's database live under `prover_cache_dir` (owner-only).
+Never `ProverService::new` / `ArtifactSource::default()` paths: both default to
+`db/…` relative to the working directory.
+
 ## How "signing requires explicit approval" applies (CLAUDE.md rule 5)
 
 railgun-rust creates the RAILGUN EdDSA spend signature and zk proof while

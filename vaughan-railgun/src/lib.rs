@@ -10,6 +10,8 @@
 //! and an encrypted scan cache (`cache`). No POI calls, no signing.
 //! Phase 2 adds `shield` (Sepolia-only ERC-20 shields) and `verify`: the
 //! approval card checks a shield pays this wallet.
+//! Phase 3 adds the commitment Merkle forest (`scan`), proving files behind
+//! a download consent (`proving`) and unshield building (`transact`).
 //!
 //! Plan, threat model and pin-bump procedure: `docs/decisions/railgun-go-no-go.md`.
 
@@ -21,6 +23,8 @@ pub mod cache;
 pub mod deployment;
 #[cfg(feature = "enabled")]
 pub mod keys;
+#[cfg(feature = "enabled")]
+pub mod proving;
 #[cfg(feature = "enabled")]
 pub mod quick;
 #[cfg(feature = "enabled")]
