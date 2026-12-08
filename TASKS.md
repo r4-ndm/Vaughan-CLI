@@ -726,6 +726,7 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
     - [x] Bug found and fixed: RAILGUN stages other than the panel and shield allowed footer shortcuts, and the app checks that *after* the key, so `p` also opened LP and `u` would have opened HEX (typing a recipient would have navigated too). All four RAILGUN stages now keep their letters; test follows the app's order
     - [ ] Humanizer warns "not the RAILGUN contract" for the known RelayAdapt (every native shield); warn only for addresses that are neither proxy nor RelayAdapt
     - [x] Confirmations spinner + auto-rescan (2026-12-08, user chose auto-rescan): leaving a shield/unshield "sent" screen makes the Private panel wait for the tx (`vaughan-railgun::confirm::check`: pending → n of 6 → ready, tested on anvil), showing a spinner and count, then rescan by itself. `x` stops; gives up after 10 min
+    - [x] Live check (2026-12-08): shield 0.001 ETH (`0x553e4501…2eb5`, block 12297531) counted up and rescanned by itself to exactly that block; private WETH 0.002975 → 0.0039725. The spinner line was easy to miss, so the wait is now bold with a filling bar and hides the old scan lines
     - [ ] Proving-files screen: "on disk" count updates only when the whole download ends
     - [ ] Approve cards: a non-zero fee below display precision shows "0 ETH"; show "< 0.000001"
     - [ ] Humanizer RAILGUN rows show raw token units (e.g. `5000000000000000 0xfff9…`); use known decimals/symbol
