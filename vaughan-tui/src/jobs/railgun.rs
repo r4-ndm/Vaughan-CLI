@@ -55,10 +55,8 @@ fn run(
         preview,
         download,
     } = job;
-    let lock = || wallet.lock().unwrap_or_else(|e| e.into_inner());
-
     let (dep, account, profile_dir, urls) = {
-        let w = lock();
+        let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
         ensure_unchanged(&w, owner, chain_id)?;
         let dep = deployment::for_chain(chain_id)
             .filter(|_| deployment::shield_enabled(chain_id))
@@ -104,7 +102,7 @@ fn run(
 
     // Spending keys last, for the shortest life.
     let spender = {
-        let w = lock();
+        let w = wallet.lock().unwrap_or_else(|e| e.into_inner());
         ensure_unchanged(&w, owner, chain_id)?;
         w.with_hd_seed(SpendingAccount::from_seed)??
     };
