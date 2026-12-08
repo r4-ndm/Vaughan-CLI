@@ -47,6 +47,12 @@ All added crates are permissive (MIT / Apache-2.0 / BSD / ISC / Zlib / CC0 /
   to put Singlepass behind an off-by-default feature with a Cranelift fallback;
   otherwise fork (or Wasmer 5.x / native witness generation). No release build
   with `railgun` until resolved.
+  **Measured 2026-12-08:** Cranelift compiles the `POI_13x13` witness in 0.37 s /
+  280 MB (16 cores) and 2.4 s / 92 MB (1 core), against Singlepass's 0.07 s / 0.33 s.
+  That's no worse than the transact `13x01` witness, which already uses Cranelift
+  (0.38 s / 340 MB; 3.1 s on 1 core), and the compiled module is cached. So
+  there's no performance reason to keep Singlepass. The patch is rebased onto upstream `main`
+  (`docs/railgun-upstream/01-optional-singlepass.patch`), not yet sent.
 - `dynasm` / `dynasmrt`: MPL-2.0 (file-level copyleft; fine as unmodified
   dependency). Pulled only by Singlepass, so it disappears with the fix above.
 - `self_cell`: Apache-2.0 OR GPL-2.0-only; we take Apache-2.0.

@@ -1,6 +1,6 @@
-From b78136ee58e7ea439d2041cc88dc2b91b108a5d4 Mon Sep 17 00:00:00 2001
+From cb56b2698759427edbba6b92a7a536ae45331e94 Mon Sep 17 00:00:00 2001
 From: Vaughan contributors <noreply@example.invalid>
-Date: Fri, 2 Oct 2026 17:35:26 +0100
+Date: Tue, 8 Dec 2026 14:30:14 +0000
 Subject: [PATCH] railgun-wallet: make Wasmer Singlepass an optional (default)
  feature
 
@@ -10,13 +10,20 @@ behind a `singlepass` feature (enabled by default, so behaviour is
 unchanged); with --no-default-features the 13x13 POI witness falls back
 to the default Cranelift compiler (MIT) and Singlepass/dynasm drop out
 of the dependency graph.
+
+Measured compile of the POI_13x13 witness wasm (4.8 MB), wasmer 6.1:
+16 cores: Cranelift 0.37 s / 280 MB peak RSS, Singlepass 0.07 s / 77 MB.
+1 core:   Cranelift 2.4 s / 92 MB,          Singlepass 0.33 s / 61 MB.
+For scale, the transact 13x01 witness, already on Cranelift, takes
+0.38 s / 340 MB (16 cores) and 3.1 s (1 core). The compiled module is
+cached, so this is a one-off cost per artifact.
 ---
  crates/railgun-wallet/Cargo.toml    | 11 +++++++++--
  crates/railgun-wallet/src/prover.rs | 15 ++++++++++++++-
  2 files changed, 23 insertions(+), 3 deletions(-)
 
 diff --git a/crates/railgun-wallet/Cargo.toml b/crates/railgun-wallet/Cargo.toml
-index fc3e875..c413e9d 100644
+index 6a090d2..b0e4cd8 100644
 --- a/crates/railgun-wallet/Cargo.toml
 +++ b/crates/railgun-wallet/Cargo.toml
 @@ -3,6 +3,13 @@ name = "railgun-wallet"
@@ -31,9 +38,9 @@ index fc3e875..c413e9d 100644
 +singlepass = ["wasmer/singlepass", "dep:wasmer-compiler-singlepass"]
 +
  [dependencies]
+ aes = { workspace = true }
  alloy = { workspace = true, features = ["serde"] }
- alloy-rpc-types-eth = { workspace = true }
-@@ -40,8 +47,8 @@ sha2 = { workspace = true }
+@@ -42,8 +49,8 @@ sha2 = { workspace = true }
  thiserror = { workspace = true }
  url = { workspace = true }
  byteorder = { workspace = true }
@@ -43,12 +50,12 @@ index fc3e875..c413e9d 100644
 +wasmer-compiler-singlepass = { version = "6.1", optional = true }
  tokio = { workspace = true, features = ["sync"] }
  rayon = { workspace = true }
- 
+ zeroize = "1"
 diff --git a/crates/railgun-wallet/src/prover.rs b/crates/railgun-wallet/src/prover.rs
-index 49121a6..4e0521e 100644
+index 62e0ae5..48ff4f5 100644
 --- a/crates/railgun-wallet/src/prover.rs
 +++ b/crates/railgun-wallet/src/prover.rs
-@@ -1189,11 +1189,14 @@ const fn poi_circuit_size(inputs: &PoiProofInputs) -> (usize, usize) {
+@@ -1253,11 +1253,14 @@ const fn poi_circuit_size(inputs: &PoiProofInputs) -> (usize, usize) {
  }
  
  fn poi_witness_store(max_inputs: usize, max_outputs: usize) -> Store {
@@ -63,7 +70,7 @@ index 49121a6..4e0521e 100644
      Store::default()
  }
  
-@@ -1205,8 +1208,10 @@ const fn poi_witness_compiler_name(max_inputs: usize, max_outputs: usize) -> &'s
+@@ -1269,8 +1272,10 @@ const fn poi_witness_compiler_name(max_inputs: usize, max_outputs: usize) -> &'s
      }
  }
  
@@ -75,7 +82,7 @@ index 49121a6..4e0521e 100644
  }
  
  fn ark_proof_to_sol(proof: &Proof<Bn254>) -> SnarkProof {
-@@ -1316,11 +1321,19 @@ mod tests {
+@@ -1380,11 +1385,19 @@ mod tests {
      }
  
      #[test]
@@ -96,5 +103,5 @@ index 49121a6..4e0521e 100644
      fn eager_cache_selection_limits_railgun_shapes_and_keeps_poi_variants() {
          let source = ArtifactSource::default();
 -- 
-2.55.0
+2.56.1
 
