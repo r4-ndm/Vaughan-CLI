@@ -261,7 +261,7 @@ fn multicall_shield(
         }
     };
 
-    let mut warnings = common_warnings(ctx, to);
+    let mut warnings = multicall_warnings(ctx, to, value, calls);
     warnings.push(Warning::Advisory(
         "RAILGUN deducts its shield fee from the shielded amount".into(),
     ));
@@ -341,6 +341,67 @@ fn common_warnings(ctx: &HumanizeContext<'_>, to: Address) -> Vec<Warning> {
     vec![Warning::Advisory(format!(
         "{to:#x} is not the RAILGUN contract on this chain — do not sign unless you expected this"
     ))]
+}
+
+/// Warnings for a RelayAdapt `multicall` shield.
+///
+/// The ETH shield is a `multicall` to RelayAdapt (wrap, then shield), so
+/// RelayAdapt, not the proxy, is the expected target here. The card only
+/// describes `wrapBase` and `shield`, so every other inner call, an inner
+/// call to another contract, or ETH that isn't all wrapped gets a warning
+/// instead of being silently left off the card.
+fn multicall_warnings(
+    ctx: &HumanizeContext<'_>,
+    to: Address,
+    value: U256,
+    calls: &[IRailgun::Call],
+) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    if contract_label(ctx.chain_id, to) != Some("RAILGUN RelayAdapt") {
+        warnings.push(Warning::Advisory(format!(
+            "{to:#x} is not the RAILGUN RelayAdapt contract on this chain — do not sign unless \
+             you expected this"
+        )));
+    }
+    let native = |v: U256| {
+        format!(
+            "{} {}",
+            format_display_amount(&v.to_string(), ctx.native_decimals, 8),
+            ctx.native_symbol
+        )
+    };
+    let mut wrapped = U256::ZERO;
+    for call in calls {
+        if call.to != to {
+            warnings.push(Warning::Advisory(format!(
+                "Also calls {:#x}, which this card can't describe — do not sign unless you \
+                 expected this",
+                call.to
+            )));
+        } else if !call.value.is_zero() {
+            warnings.push(Warning::Advisory(format!(
+                "An inner call sends {} along, which this card can't describe",
+                native(call.value)
+            )));
+        } else if let Ok(w) = IRailgun::wrapBaseCall::abi_decode(&call.data) {
+            wrapped = wrapped.saturating_add(w._amount);
+        } else if IRailgun::shieldCall::abi_decode(&call.data).is_err() {
+            let selector = &call.data[..call.data.len().min(4)];
+            warnings.push(Warning::Advisory(format!(
+                "Also makes a call this card can't describe (selector 0x{}) — do not sign \
+                 unless you expected this",
+                alloy::primitives::hex::encode(selector)
+            )));
+        }
+    }
+    if wrapped != value {
+        warnings.push(Warning::Advisory(format!(
+            "Sends {} but wraps {}; the difference is left in RelayAdapt, where anyone can take it",
+            native(value),
+            native(wrapped)
+        )));
+    }
+    warnings
 }
 
 /// Token label and raw amount; NFTs show their token id instead of decimals.
@@ -577,5 +638,112 @@ mod tests {
             .rows
             .iter()
             .any(|r| r.label == "Contract" && r.value == "RAILGUN RelayAdapt"));
+        // The shape `vaughan-railgun` builds (found live as a false alarm):
+        // only the shield-fee note, no safety warning.
+        assert_eq!(
+            advisories(&h),
+            vec!["RAILGUN deducts its shield fee from the shielded amount".to_string()]
+        );
+    }
+
+    fn relay() -> Address {
+        railgun_contracts(SEPOLIA).unwrap().1
+    }
+
+    fn call(to: Address, data: Vec<u8>, value: u64) -> IRailgun::Call {
+        IRailgun::Call {
+            to,
+            data: data.into(),
+            value: U256::from(value),
+        }
+    }
+
+    fn wrap(amount: u64) -> Vec<u8> {
+        IRailgun::wrapBaseCall {
+            _amount: U256::from(amount),
+        }
+        .abi_encode()
+    }
+
+    /// Advisories for a `multicall` to `to` sending `value`.
+    fn multicall_advisories(to: Address, value: u64, calls: Vec<IRailgun::Call>) -> Vec<String> {
+        let data = IRailgun::multicallCall {
+            _requireSuccess: true,
+            _calls: calls,
+        }
+        .abi_encode();
+        let h = Railgun
+            .try_humanize(&ctx(), to, U256::from(value), &data)
+            .unwrap();
+        advisories(&h)
+    }
+
+    #[test]
+    fn multicall_shield_flags_what_the_card_cant_show() {
+        let fake = address!("0x00000000000000000000000000000000deadbeef");
+        let ours = || {
+            vec![
+                call(relay(), wrap(100), 0),
+                call(relay(), shield_data(100), 0),
+            ]
+        };
+        let warns = |to, value, calls| {
+            multicall_advisories(to, value, calls)
+                .into_iter()
+                .filter(|m| !m.starts_with("RAILGUN deducts"))
+                .collect::<Vec<_>>()
+        };
+        assert!(warns(relay(), 100, ours()).is_empty());
+
+        let not_relay = warns(proxy(), 100, ours());
+        assert!(
+            not_relay[0].contains("not the RAILGUN RelayAdapt"),
+            "{not_relay:?}"
+        );
+
+        let transfer = [0xa9, 0x05, 0x9c, 0xbb, 1, 2, 3].to_vec();
+        let mut extra = ours();
+        extra.push(call(relay(), transfer, 0));
+        let w = warns(relay(), 100, extra);
+        assert!(w.iter().any(|m| m.contains("selector 0xa9059cbb")), "{w:?}");
+
+        let mut elsewhere = ours();
+        elsewhere.push(call(fake, shield_data(1), 0));
+        let w = warns(relay(), 100, elsewhere);
+        assert!(w.iter().any(|m| m.contains("Also calls 0x0000")), "{w:?}");
+
+        let mut paid = ours();
+        paid[1].value = U256::from(5);
+        let w = warns(relay(), 100, paid);
+        assert!(w.iter().any(|m| m.contains("inner call sends")), "{w:?}");
+
+        let w = warns(relay(), 150, ours());
+        assert!(w.iter().any(|m| m.contains("left in RelayAdapt")), "{w:?}");
+        let unwrapped = vec![call(relay(), shield_data(100), 0)];
+        let w = warns(relay(), 100, unwrapped);
+        assert!(w.iter().any(|m| m.contains("left in RelayAdapt")), "{w:?}");
+    }
+
+    #[test]
+    fn direct_shield_to_relay_adapt_still_warns() {
+        // RelayAdapt is only expected for multicall; a direct shield or
+        // transact must still go to the RAILGUN proxy.
+        let h = Railgun
+            .try_humanize(&ctx(), relay(), U256::ZERO, &shield_data(1))
+            .unwrap();
+        assert!(advisories(&h)
+            .iter()
+            .any(|m| m.contains("not the RAILGUN contract")));
+        let h = Railgun
+            .try_humanize(
+                &ctx(),
+                relay(),
+                U256::ZERO,
+                &transact_data(vec![transaction(None, SEPOLIA)]),
+            )
+            .unwrap();
+        assert!(advisories(&h)
+            .iter()
+            .any(|m| m.contains("not the RAILGUN contract")));
     }
 }
