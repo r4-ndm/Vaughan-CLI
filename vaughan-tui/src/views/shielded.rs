@@ -211,6 +211,15 @@ impl ShieldedPanel {
                     Style::default().fg(Color::Cyan),
                 )));
             }
+            // Railway doesn't support PulseChain, so its usual pointer would be wrong there.
+            None if self.chain_id == deployment::PULSECHAIN_CHAIN_ID => {
+                lines.push(Line::from(Span::styled(
+                    "PulseChain's RAILGUN is the copy of Ethereum's made at the 2023 fork: \
+                     unmaintained, no other users since. View only; Vaughan can't spend \
+                     these notes yet and Railway doesn't support PulseChain.",
+                    dim,
+                )));
+            }
             None => lines.push(Line::from(Span::styled(
                 "0zk receive address is hidden on mainnets until Vaughan can spend \
                  shielded funds. Spending needs Railway wallet (same recovery phrase) for now.",
@@ -410,12 +419,26 @@ mod tests {
     #[test]
     fn unsupported_chain_shows_only_the_reason() {
         let mut panel = ShieldedPanel::default();
-        panel.chain_id = 369;
-        panel.status = "RAILGUN isn't deployed on PulseChain — switch to Sepolia (n) to view private balances.".into();
+        panel.chain_id = 943;
+        panel.status = "RAILGUN isn't deployed on PulseChain Testnet v4 — switch to Sepolia (n) to view private balances.".into();
         let t = text(&panel);
         assert!(t.contains("isn't deployed"));
         assert!(t.contains("switch to Sepolia"));
         assert!(!t.contains("0zk"));
+    }
+
+    #[test]
+    fn pulsechain_is_view_only_without_railway_pointer() {
+        let mut panel = ShieldedPanel::default();
+        panel.chain_id = deployment::PULSECHAIN_CHAIN_ID;
+        panel.address = Some("0zk1test".into());
+        assert!(panel.receive_address().is_none());
+        let t = text(&panel);
+        assert!(t.contains("copy of Ethereum's"), "{t}");
+        assert!(t.contains("View only"), "{t}");
+        assert!(!t.contains("0zk1test"));
+        assert!(!t.contains("s shield"));
+        assert!(!t.contains("Spending needs Railway"));
     }
 
     #[test]

@@ -87,6 +87,13 @@ const CONTRACTS: &[(u64, Address, Address)] = &[
         address!("0xfa7093cdd9ee6932b4eb2c9e1cde7ce00b1fa4b9"),
         address!("0xB4F2d77bD12c6b548Ae398244d7FAD4ABCE4D89b"),
     ),
+    // PulseChain: Ethereum's contracts as copied at the May 2023 fork (newest
+    // pre-fork RelayAdapt). See `vaughan-railgun::deployment`.
+    (
+        369,
+        address!("0xfa7093cdd9ee6932b4eb2c9e1cde7ce00b1fa4b9"),
+        address!("0x4025ee6512DBbda97049Bcf5AA5D38C54aF6bE8a"),
+    ),
     (
         11_155_111,
         address!("0xeCFCf3b4eC647c4Ca6D49108b311b7a7C9543fea"),
