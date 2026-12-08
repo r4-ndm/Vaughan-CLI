@@ -261,6 +261,36 @@ The Phase 2 `RAILGUN_SHIELD` message signature gets its own card before the
 approve and shield cards, and is never auto-signed or cached (signed again for
 every shield).
 
+## Phase 3: proven unshield (built 2026-12-08)
+
+`vaughan-railgun::unshield` + `views/unshield_flow.rs`. Scope for the first
+version: **one ERC-20 unshield, one proof** (1–10 notes from one tree),
+self-broadcast from the public wallet. Native ETH via RelayAdapt and
+multi-proof batches are refused with a clear message, not attempted.
+
+- **Fee.** RAILGUN takes its unshield fee out of the unshielded value
+  (`unshieldFee()`, 25 bps on Sepolia, read live; `RailgunLogic.getFee`
+  inclusive). Both cards show the unshield amount, the fee, and what the
+  recipient gets. railgun-rust doesn't model this fee.
+- **Keys.** Derived in the proof job's thread (wallet mutex held only for the
+  derivation), dropped right after the proof. The job carries only public data
+  and refuses if the active wallet or network changed since the preview; the
+  final Enter re-checks the same.
+- **Checking the proof before the card.** `check_unshield_call` decodes the
+  exact calldata to be signed and requires: the RAILGUN contract; exactly one
+  transaction; `chainID` = this chain; no adapt contract; a normal unshield
+  (type 1); ERC-20 token, sub-id 0, the requested token; `npk` = the requested
+  recipient; value = the requested amount; a ciphertext per change output.
+  The Merkle root is then taken from that calldata and looked up in the
+  contract's `rootHistory`. Verified against a real proof from the real prover
+  (ignored test `live_real_proof_passes_the_check`).
+- **Proving files.** The preview says whether the needed circuit is on disk;
+  if not, a consent screen (same text as prefetch) comes before the job.
+- **Not checked yet:** that change notes pay us (upstream builds them to our
+  address; decrypting them back is a later hardening step), and that the
+  cached notes are still unspent (a spent one makes gas estimation revert, so
+  the card never appears).
+
 ## Pin-bump procedure
 
 1. Read the upstream diff `old_rev..new_rev` (focus: `keys.rs`, `crypto/`,

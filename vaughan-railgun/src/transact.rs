@@ -8,12 +8,8 @@
 //! 3. Proofless note inspection and change calculation (`preview_unshield`).
 //! 4. Ephemeral spending key derivation (`SpendingAccount`) zeroized immediately on drop.
 //!
-//! Note on unshielding and proofs:
-//! Local zk-SNARK proof generation and Proof of Innocence (POI) verification are not
-//! yet implemented in this repository. In accordance with Rule 9 ("Never fabricate
-//! a transaction"), [`create_unshield_proposal`] refuses to construct placeholder
-//! or unproved transactions, returning an error. Unshielding remains preview-only
-//! until the prover and POI pipeline are implemented.
+//! Proving, the calldata check and the on-chain root check for an unshield
+//! live in [`crate::unshield`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -133,10 +129,24 @@ pub struct UnshieldPreview {
     pub total_input_amount: U256,
     /// Change amount returning to a newly minted private note.
     pub change_amount: U256,
+    /// RAILGUN's unshield fee in basis points (read from the contract).
+    pub fee_bps: u16,
+    /// Part of `amount` RAILGUN keeps; the recipient gets [`Self::received`].
+    pub fee: U256,
+}
+
+impl UnshieldPreview {
+    /// What the public recipient actually receives: `amount - fee`.
+    #[must_use]
+    pub fn received(&self) -> U256 {
+        self.amount.saturating_sub(self.fee)
+    }
 }
 
 /// Inspect available unspent notes and compute a proofless preview of the unshield transaction.
 ///
+/// `fee_bps` is RAILGUN's unshield fee ([`crate::unshield::unshield_fee_bps`]);
+/// the contract takes it out of `amount` (`RailgunLogic.getFee`, inclusive).
 /// Does not require or access private spending keys (can be safely run during UI rendering).
 pub fn preview_unshield(
     utxos: &[Utxo],
@@ -144,7 +154,13 @@ pub fn preview_unshield(
     recipient: Address,
     amount: U256,
     is_unwrap_base: bool,
+    fee_bps: u16,
 ) -> Result<UnshieldPreview, WalletError> {
+    if fee_bps >= 10_000 {
+        return Err(WalletError::Other(
+            "RAILGUN unshield fee out of range".into(),
+        ));
+    }
     if amount.is_zero() || amount.bit_len() > 120 {
         return Err(WalletError::InvalidAmount(
             "unshield amount must be non-zero and fit a uint120 note".into(),
@@ -163,6 +179,7 @@ pub fn preview_unshield(
     let total_input_amount = info.total;
     let change_amount = total_input_amount.saturating_sub(amount);
     let input_notes_count = info.input_count;
+    let (fee, _) = crate::shield::fee_split(amount, fee_bps);
 
     Ok(UnshieldPreview {
         token,
@@ -172,6 +189,8 @@ pub fn preview_unshield(
         input_notes_count,
         total_input_amount,
         change_amount,
+        fee_bps,
+        fee,
     })
 }
 
@@ -265,22 +284,6 @@ impl Drop for SpendingAccount {
     }
 }
 
-/// Create an unshield proposal with encoded transact calldata.
-///
-/// # Errors
-/// Always returns [`WalletError::Other`] because local zk-SNARK proof generation
-/// and Proof of Innocence (POI) verification are not yet implemented in this repository.
-/// In accordance with Rule 9 ("Never fabricate a transaction"), placeholder or
-/// zero-proof transactions cannot be emitted.
-pub fn create_unshield_proposal(
-    _deployment: &RailgunDeployment,
-    _preview: &UnshieldPreview,
-) -> Result<UnshieldTransactionProposal, WalletError> {
-    Err(WalletError::Other(
-        "RAILGUN prover not implemented — unshield is preview-only".into(),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,7 +364,7 @@ mod tests {
 
         // Request 2.5 tokens: should pick notes to cover and report exact change
         let requested = U256::from(2_500_000u64);
-        let preview = preview_unshield(&utxos, token, recipient, requested, false).unwrap();
+        let preview = preview_unshield(&utxos, token, recipient, requested, false, 25).unwrap();
         assert_eq!(preview.token, token);
         assert_eq!(preview.recipient, recipient);
         assert_eq!(preview.amount, requested);
@@ -369,6 +372,12 @@ mod tests {
         assert_eq!(preview.change_amount, U256::from(2_500_000u64));
         assert_eq!(preview.input_notes_count, 1);
         assert!(!preview.is_unwrap_base);
+        // 0.25% of 2.5 tokens, taken out of the unshielded value.
+        assert_eq!(preview.fee_bps, 25);
+        assert_eq!(preview.fee, U256::from(6_250u64));
+        assert_eq!(preview.received(), U256::from(2_493_750u64));
+        // An impossible fee is refused rather than shown.
+        assert!(preview_unshield(&utxos, token, recipient, requested, false, 10_000).is_err());
     }
 
     #[test]
@@ -378,13 +387,21 @@ mod tests {
         let utxos = vec![sample_utxo(token, 1_000_000, 0)];
 
         // Requesting 0 should fail
-        assert!(preview_unshield(&utxos, token, recipient, U256::ZERO, false).is_err());
+        assert!(preview_unshield(&utxos, token, recipient, U256::ZERO, false, 25).is_err());
         // Zero recipient address should fail
-        assert!(preview_unshield(&utxos, token, Address::ZERO, U256::from(100u64), false).is_err());
-        // Requesting more than available balance should fail
         assert!(
-            preview_unshield(&utxos, token, recipient, U256::from(2_000_000u64), false).is_err()
+            preview_unshield(&utxos, token, Address::ZERO, U256::from(100u64), false, 25).is_err()
         );
+        // Requesting more than available balance should fail
+        assert!(preview_unshield(
+            &utxos,
+            token,
+            recipient,
+            U256::from(2_000_000u64),
+            false,
+            25
+        )
+        .is_err());
     }
 
     #[test]
@@ -412,36 +429,5 @@ mod tests {
             [U256::ZERO, U256::ZERO]
         );
         drop(account);
-    }
-
-    #[test]
-    fn create_unshield_proposal_refuses_proofless_transaction() {
-        let dep = sepolia();
-        let token = address!("0xfff9976782d46cc05630d1f6ebab18b2324d6b14");
-        let recipient = address!("0x1111111111111111111111111111111111111111");
-        let preview = UnshieldPreview {
-            token,
-            recipient,
-            amount: U256::from(1_500_000u64),
-            is_unwrap_base: false,
-            input_notes_count: 1,
-            total_input_amount: U256::from(2_000_000u64),
-            change_amount: U256::from(500_000u64),
-        };
-
-        let result = create_unshield_proposal(&dep, &preview);
-        assert!(
-            result.is_err(),
-            "create_unshield_proposal must refuse without a prover"
-        );
-        match result.unwrap_err() {
-            WalletError::Other(msg) => {
-                assert!(
-                    msg.contains("RAILGUN prover not implemented"),
-                    "unexpected error message: {msg}"
-                );
-            }
-            err => panic!("unexpected error variant: {err:?}"),
-        }
     }
 }

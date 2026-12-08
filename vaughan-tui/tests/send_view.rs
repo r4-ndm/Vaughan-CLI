@@ -109,6 +109,8 @@ fn run_job(view: &mut SendView, job: UiJob, wallet: &WalletState, handle: &Handl
         | UiJob::AssistBurnVerify
         | UiJob::RefreshHexStakes { .. }
         | UiJob::DcaSlice { .. } => return,
+        #[cfg(feature = "railgun")]
+        UiJob::ProveUnshield(_) => return,
     };
     view.apply_job_result(result);
 }

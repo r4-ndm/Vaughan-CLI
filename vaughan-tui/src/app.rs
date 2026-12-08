@@ -3533,6 +3533,8 @@ impl App {
                 UiJob::EstimateEvmFee { tx } => {
                     crate::jobs::send::estimate_evm_fee(&wallet, &handle, tx)
                 }
+                #[cfg(feature = "railgun")]
+                UiJob::ProveUnshield(j) => crate::jobs::railgun::prove(&wallet, &handle, j),
                 UiJob::DexSwapEstimateAfterApprove {
                     rpc_url,
                     token_in,
@@ -3640,10 +3642,8 @@ impl App {
                     profile_dir,
                     breaker,
                 ),
-                UiJob::PollTxStatus { tx_hash } => {
-                    crate::jobs::refresh::poll_tx_status(&wallet, &handle, tx_hash)
-                }
                 job @ (UiJob::RefreshBroadcastStatuses { .. }
+                | UiJob::PollTxStatus { .. }
                 | UiJob::FindStuckNonce
                 | UiJob::ReplaceBroadcast { .. }) => {
                     crate::jobs::refresh::history_job(&wallet, &handle, job)

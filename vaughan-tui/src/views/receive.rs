@@ -21,6 +21,9 @@ use crate::app::KeyOutcome;
 use crate::brand;
 use crate::clipboard;
 
+#[cfg(feature = "railgun")]
+mod proving_files;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Address,
@@ -48,7 +51,7 @@ pub struct ReceiveView {
     unshield: Option<super::unshield_flow::UnshieldFlow>,
     /// Kept while a download runs so `p` can show its progress again.
     #[cfg(feature = "railgun")]
-    proving: Option<super::proving_files::ProvingFilesView>,
+    proving: Option<proving_files::ProvingFilesView>,
 }
 
 impl Default for ReceiveView {
@@ -115,7 +118,7 @@ impl ReceiveView {
                 let text = self
                     .proving
                     .as_ref()
-                    .map(super::proving_files::ProvingFilesView::lines)
+                    .map(proving_files::ProvingFilesView::lines)
                     .unwrap_or_default();
                 let inner =
                     brand::render_faded_box(frame, area, Some(brand::fade_line(" Private ")));
@@ -397,7 +400,7 @@ impl ReceiveView {
             }
             #[cfg(feature = "railgun")]
             Stage::ProvingFiles => {
-                use super::proving_files::Action;
+                use proving_files::Action;
                 let Some(view) = self.proving.as_mut() else {
                     self.stage = Stage::Shielded;
                     return KeyOutcome::Consumed;
@@ -425,7 +428,7 @@ impl ReceiveView {
             let Some(profile_dir) = wallet.path().parent() else {
                 return KeyOutcome::Flash("No profile directory for proving files".into());
             };
-            match super::proving_files::ProvingFilesView::open(profile_dir) {
+            match proving_files::ProvingFilesView::open(profile_dir) {
                 Ok(view) => self.proving = Some(view),
                 Err(e) => return KeyOutcome::Flash(e),
             }
