@@ -21,6 +21,7 @@ use vaughan_core::error::WalletError;
 use vaughan_provider::{EventBus, ProviderError, ProviderEvent};
 use zeroize::Zeroize;
 
+mod approval_card;
 mod mcp_inflight;
 
 use crate::jobs::{
@@ -992,10 +993,9 @@ impl App {
             return;
         }
 
-        // F1–F3 chrome strip (focus · ↑/↓ preview · Enter set · Esc cancel) runs
-        // before view handlers so Dex/Ag/LP token ↑/↓ and Browser REPL history
-        // cannot steal arrows while a chrome box is focused.
-        if self.wallet().is_unlocked() && self.handle_chrome_hotkey(key) {
+        // F1–F3 chrome strip runs before view handlers so Dex/Ag/LP token ↑/↓ and
+        // Browser REPL history cannot steal arrows while a chrome box is focused.
+        if self.try_chrome_hotkey(key) {
             return;
         }
 
@@ -1388,7 +1388,7 @@ impl App {
                             continue;
                         }
                     };
-                    self.approve_return = self.approve_return_screen();
+                    self.prepare_approval_card();
                     self.view =
                         View::Approve(ApproveView::new(title, Some(site.clone()), details, vec![]));
                     self.pending_approval = Some(PendingApproval {
@@ -1443,7 +1443,7 @@ impl App {
                             continue;
                         }
                     };
-                    self.approve_return = self.approve_return_screen();
+                    self.prepare_approval_card();
                     self.view = View::Approve(ApproveView::new(title, origin, details, vec![]));
                     self.pending_approval = Some(PendingApproval {
                         kind,
@@ -1487,7 +1487,7 @@ impl App {
                         continue;
                     }
                     let preview =
-                        provider::describe_approval_with_fee(&kind, &self.wallet(), &self.handle);
+                        provider::describe_approval_preview(&kind, &self.wallet(), &self.handle);
                     let preview = match preview {
                         Ok(preview) => preview,
                         Err(error) => {
@@ -1495,7 +1495,7 @@ impl App {
                             continue;
                         }
                     };
-                    self.approve_return = self.approve_return_screen();
+                    self.prepare_approval_card();
                     self.view = View::Approve(match preview.base_fee {
                         Some(base_fee) => ApproveView::with_fee(
                             preview.title,
@@ -1773,7 +1773,7 @@ impl App {
                             continue;
                         }
                     };
-                    self.approve_return = self.approve_return_screen();
+                    self.prepare_approval_card();
                     self.view = View::Approve(match preview.base_fee {
                         Some(base_fee) => ApproveView::with_fee(
                             preview.title,
@@ -1930,7 +1930,7 @@ impl App {
                             continue;
                         }
                     };
-                    self.approve_return = self.approve_return_screen();
+                    self.prepare_approval_card();
                     self.view = View::Approve(ApproveView::new(
                         preview.title,
                         Some("MCP stealth".into()),
@@ -2425,7 +2425,7 @@ impl App {
                 return;
             }
         };
-        self.approve_return = self.approve_return_screen();
+        self.prepare_approval_card();
         self.view = View::Approve(ApproveView::new(
             title,
             Some("Local (browserless)".into()),
@@ -3430,19 +3430,20 @@ impl App {
                 PendingReply::Sign(reply) => {
                     // The dApp only gets a sanitized "internal error"; the reason
                     // (e.g. device not found) belongs in the TUI.
-                    let flash = result.as_ref().err().map(provider::hw_sign_failure_message);
+                    let outcome = crate::approval_wallet::hw_sign_notice(&result, None);
                     let _ = reply.send(result);
-                    let _ = tx.blocking_send(UiJobResult::ProviderHwSignDone { flash });
+                    let _ = tx.blocking_send(UiJobResult::ProviderHwSignDone { outcome });
                 }
                 PendingReply::LocalSign => {
-                    let flash = Some(match result {
-                        Ok(sig) => format!("EIP-712 signature: {sig}"),
-                        Err(e) => format!("Sign failed: {e}"),
-                    });
-                    let _ = tx.blocking_send(UiJobResult::ProviderHwSignDone { flash });
+                    let sig = result
+                        .as_ref()
+                        .ok()
+                        .map(|s| format!("EIP-712 signature: {s}"));
+                    let outcome = crate::approval_wallet::hw_sign_notice(&result, sig);
+                    let _ = tx.blocking_send(UiJobResult::ProviderHwSignDone { outcome });
                 }
                 PendingReply::Accounts(_) | PendingReply::Switch(_) | PendingReply::Queued => {
-                    let _ = tx.blocking_send(UiJobResult::ProviderHwSignDone { flash: None });
+                    let _ = tx.blocking_send(UiJobResult::ProviderHwSignDone { outcome: None });
                 }
             }
         });
@@ -3765,11 +3766,7 @@ impl App {
                 self.trezor_passphrase = None;
             }
             match result {
-                UiJobResult::ProviderHwSignDone { flash } => {
-                    if let Some(msg) = flash {
-                        self.set_flash(msg);
-                    }
-                }
+                UiJobResult::ProviderHwSignDone { outcome } => self.show_hw_sign_outcome(outcome),
                 UiJobResult::McpQueuedApprove {
                     result,
                     proposal,

@@ -416,8 +416,9 @@ pub enum UiJobResult {
     },
     /// Provider / local HW sign finished (clear Trezor PIN / confirm overlays).
     ProviderHwSignDone {
-        /// Browserless local sign outcome for chrome flash.
-        flash: Option<String>,
+        /// What to tell the user: `Ok` = brief notice, `Err` = a failure that
+        /// stays on screen until Enter. `None` = nothing to show.
+        outcome: Option<Result<String, String>>,
     },
     /// Post-burn entitlement scan (true = unlocked).
     AssistBurnVerify(Result<bool, WalletError>),

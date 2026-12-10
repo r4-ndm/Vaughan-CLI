@@ -968,8 +968,24 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       - Esc on the confirm-on-device overlay does nothing visible: the abort flag is only
         read between USB messages, and the host Cancel no-ops while the signer holds the
         device. Say "press ✗ on your Trezor to cancel" on the overlay and on Esc.
-- [ ] **MCP approve card doesn't show the From wallet** (2026-12-06, 943) — it signs with the
-      active wallet; show which (rule 4).
+- [x] **MCP approve card doesn't show the From wallet** (2026-12-06, 943) — it signs with the
+      active wallet; show which (rule 4). Done 2026-12-10 with the item below.
+- [x] **Hidden-wallet passphrase loop on Hyperliquid Enable Trading** (2026-12-10) — an F3
+      wallet previewed but not Entered isn't active, yet the strip kept showing it beside the
+      sign card, so the user typed the passphrase for the previewed wallet; the device opened
+      that wallet, the sign was refused, and the dApp only saw "internal error" and asked again.
+      - Opening any approval card abandons an uncommitted F1–F3 preview (as Esc does).
+      - F1–F3 are disabled on the approval card (no changing the signer after review).
+      - Every signing card (dApp tx / message / typed data, MCP) opens with
+        `Wallet:  <label> (<address>)`.
+      - Device/wallet mismatch is a typed `WalletError::HardwareWalletMismatch` (Trezor +
+        Ledger); the TUI names both wallets ("opened X but Y is selected").
+      - Hardware sign failures (dApp + console) use the red flash that stays until Enter;
+        a device reject stays a brief notice. (The old ~1 s flash was unreadable.)
+      - [x] Live check on the Trezor One, two hidden wallets, console `sign-typed`
+        (2026-12-10): Wallet line, F3 locked on the card, wrong passphrase → red box
+        naming both wallets, right passphrase signs. Not live-tested: a *site* request
+        abandoning an un-Entered F3 preview (Hyperliquid had nothing left to sign).
 
 ## Distribution — npm as a human install path (scoped 2026-11-13, not started)
 

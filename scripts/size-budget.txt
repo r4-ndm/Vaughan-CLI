@@ -19,9 +19,9 @@ file 1842 vaughan-hl/src/tui/render.rs
 file 884 vaughan-hl/src/wire.rs
 file 1134 vaughan-mcp/src/browser_bridge.rs
 file 1165 vaughan-mcp/src/dispatch.rs
-file 4212 vaughan-tui/src/app.rs
+file 4209 vaughan-tui/src/app.rs
 file 1489 vaughan-tui/src/brand.rs
-file 1517 vaughan-tui/src/provider.rs
+file 1508 vaughan-tui/src/provider.rs
 file 1091 vaughan-tui/src/views/ag.rs
 file 1138 vaughan-tui/src/views/browser.rs
 file 1980 vaughan-tui/src/views/dex.rs
@@ -65,8 +65,8 @@ fn 159 vaughan-mcp/src/browser_bridge.rs::browser_open_agg#1
 fn 211 vaughan-mcp/src/browser_bridge.rs::browser_tool_definitions#1
 fn 280 vaughan-mcp/src/dispatch.rs::map_sentient_tool_to_intent#1
 fn 195 vaughan-tui/src/app.rs::handle_approval_key#1
-fn 276 vaughan-tui/src/app.rs::handle_key#2
-fn 297 vaughan-tui/src/app.rs::poll_jobs#1
+fn 275 vaughan-tui/src/app.rs::handle_key#2
+fn 293 vaughan-tui/src/app.rs::poll_jobs#1
 fn 295 vaughan-tui/src/app.rs::poll_mcp#1
 fn 188 vaughan-tui/src/app.rs::poll_provider#1
 fn 290 vaughan-tui/src/app.rs::spawn_job#1

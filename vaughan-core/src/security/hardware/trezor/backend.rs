@@ -147,9 +147,10 @@ fn open_verified(
         if let Some(bridge) = ui {
             bridge.clear_session();
         }
-        return Err(WalletError::HardwareUnsupported(format!(
-            "Trezor address {got} does not match watch record {expected}"
-        )));
+        return Err(WalletError::HardwareWalletMismatch {
+            device: got,
+            expected: expected.to_string(),
+        });
     }
     Ok((device, trezor_one))
 }
