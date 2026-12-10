@@ -85,6 +85,12 @@ const SCRIPT: &str = r##"(function() {
     if (!msg || msg.source !== EXT) return;
     if (msg.type === "bridge-down") {
       showBanner("Vaughan bridge offline - unlock Vaughan. (click to dismiss)", "err");
+      // Replies were routed to the dead port and will never arrive; fail the
+      // waiting requests now rather than on the (long) approval backstop.
+      for (const [, entry] of pending) {
+        entry.reject(Object.assign(new Error("Vaughan bridge offline"), { code: 4900 }));
+      }
+      pending.clear();
       return;
     }
     if (msg.type === "event") {
@@ -366,6 +372,8 @@ mod tests {
         assert!(s.contains("isSensitive"));
         assert!(s.contains("sensitive ? APPROVAL_TIMEOUT_MS : READ_TIMEOUT_MS"));
         assert!(s.contains("const APPROVAL_TIMEOUT_MS = 600000;"));
+        // A dropped bridge fails waiting requests instead of leaving them on the backstop.
+        assert!(s.contains("new Error(\"Vaughan bridge offline\")"));
         assert!(!s.contains("new WebSocket"));
     }
 

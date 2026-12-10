@@ -997,6 +997,13 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
       unanswered and was not the cause.) Approval requests now get a 10 min backstop (reads
       keep 120 s), and the extension fails in-flight requests as soon as the wallet's socket
       closes, so the long backstop never leaves a request hanging.
+- [ ] **One-off SIGSEGV in `vaughan-core` lib tests** (2026-12-10, watch) — during
+      `audit.sh --with-tests` the test binary died with signal 11 after ~33 of 417 tests;
+      3 immediate re-runs passed (404 ok). Core dump: the crashing test thread's PC was inside
+      a neighbouring thread's stack (memory corruption — not reachable from safe Rust, and
+      `unsafe` is forbidden), while many tests were building `reqwest` clients and loading
+      native TLS certs (`browser::abi::tests::cache_roundtrip` among them). If it recurs, grab
+      `coredumpctl debug` + `info threads` and look at C-backed deps or the host (RAM/kernel).
 - [ ] **`personal_sign` card shows the message as hex** (2026-12-10) — `0x4578…6765` instead
       of "Example `personal_sign` message". Show UTF-8 text when the bytes decode cleanly
       (MetaMask does), hex otherwise.
