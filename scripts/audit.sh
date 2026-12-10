@@ -175,7 +175,9 @@ else
     audit_rc=$?
     if [ "$audit_rc" -eq 0 ]; then
         pass "cargo audit (no advisories)"
-    elif printf '%s\n' "$audit_out" | grep -q 'vulnerabilities found'; then
+    # Singular and plural: "1 vulnerability found!" fell through to the
+    # "DB unreachable" branch below and mislabelled a real advisory.
+    elif printf '%s\n' "$audit_out" | grep -Eq '[0-9]+ vulnerabilit(y|ies) found'; then
         fail "cargo audit: advisories found"
         printf '%s\n' "$audit_out" | tail -30 | sed 's/^/        /'
     else

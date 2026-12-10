@@ -218,6 +218,7 @@ Not integrated. Before Vaughan adds it (even view-only):
 | Phantom shield note: random encrypted to us, `npk` from another key | Card check above rejects it; `ScanState::apply` drops any note whose `npk` doesn't recompute (upstream `scan_shield_commitment` also rejects them since `e9a0e74`, included from pin `f5b1821`; Vaughan's own filter stays as defence in depth). Cache format v2 forces a rescan of pre-fix caches |
 | Hidden protocol fee | Contract basis-points fee shown on every shield/unshield card |
 | Licence (Singlepass BUSL) | Release blocked until removed (see Licences) |
+| BN254 weakened (2026-12-06): RAILGUN's Groth16 proofs use BN254. EF researchers now call it insecure against classical attacks; [a follow-up estimate](https://github.com/raullenchai/open-research/tree/main/mnt4-126) puts a one-time precomputation at ~68 bits (multi-billion-dollar ASIC effort, crowdsourceable), after which forging any BN254 Groth16 proof costs ~$48k — enough to withdraw notes you don't own, i.e. drain the pool. Method validated on MNT4-126, not BN254; full paper unpublished | Mainnet (Gate 3) blocked until RAILGUN has migrated its circuits/verifiers off BN254 via governance. Sepolia work continues. Re-check on every pin bump. Funds already in RAILGUN via other wallets carry this risk; Vaughan does not add to it |
 
 ## Proving files: consent and prefetch (decided 2026-12-08)
 
@@ -336,6 +337,6 @@ Plan details: `TASKS.md` → "RAILGUN via railgun-rust".
 - **Phase 2:** Sepolia-only shield. **Gate 2:** Sepolia shield → scan → balance;
   POI aggregator confirmed on Sepolia.
 - **Phase 3:** Merkle verification, prover + POI, two-step send/unshield.
-  **Gate 3:** full Sepolia lifecycle + licence blocker resolved + your sign-off
-  for mainnet.
+  **Gate 3:** full Sepolia lifecycle + licence blocker resolved + RAILGUN's
+  proofs moved off BN254 (see Threat model) + your sign-off for mainnet.
 - **Phase 4:** Waku broadcasters, separate go/no-go.
