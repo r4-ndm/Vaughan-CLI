@@ -128,6 +128,10 @@ pub fn content_bridge_js() -> &'static str {
 /// - **Response routing:** the worker assigns the JSON-RPC wire id itself and
 ///   maps it back to the originating port, so two tabs cannot collide on ids
 ///   or steal each other's (signature-bearing) responses.
+/// - **No orphaned requests:** when the WebSocket errors *or closes* (Vaughan
+///   quit mid-request), every in-flight request is failed at once. The page's
+///   approval backstop is long (a human may be entering a hardware PIN), so a
+///   dropped socket must not leave a sign request hanging until it fires.
 pub fn background_js(provider_ws: &str, extension_secret_hex: &str) -> String {
     let ws =
         serde_json::to_string(provider_ws).unwrap_or_else(|_| "\"ws://127.0.0.1:8745\"".into());
@@ -233,23 +237,19 @@ pub fn background_js(provider_ws: &str, extension_secret_hex: &str) -> String {
         return;
       }}
     }});
+    const failPending = (message) => {{
+      for (const [, entry] of pending) {{
+        try {{ entry.port.postMessage({{ type: "rpc-result", id: entry.clientId, error: {{ code: 4900, message }} }}); }} catch (_) {{}}
+      }}
+      pending.clear();
+    }};
     socket.addEventListener("close", () => {{
       // A new Vaughan process = fresh grant set; relearn on next session.
       socket = null;
       connectedOrigins.clear();
+      failPending("Vaughan closed the connection — request not completed");
     }});
-    socket.addEventListener("error", () => {{
-      for (const [, entry] of pending) {{
-        try {{
-          entry.port.postMessage({{
-            type: "rpc-result",
-            id: entry.clientId,
-            error: {{ code: 4900, message: "Vaughan provider WebSocket error — is Vaughan unlocked?" }},
-          }});
-        }} catch (_) {{}}
-      }}
-      pending.clear();
-    }});
+    socket.addEventListener("error", () => failPending("Vaughan provider WebSocket error — is Vaughan unlocked?"));
     return socket;
   }}
 
@@ -408,6 +408,8 @@ mod tests {
         // Grants are learned from non-empty accounts results and die on lock.
         assert!(js.contains("eth_requestAccounts"));
         assert!(js.contains("connectedOrigins.clear()"));
+        // A closed socket must fail in-flight requests, not leave them pending.
+        assert!(js.contains("failPending(\"Vaughan closed the connection"));
     }
 
     #[test]
