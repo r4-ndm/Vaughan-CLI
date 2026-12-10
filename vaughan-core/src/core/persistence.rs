@@ -208,50 +208,6 @@ pub fn default_ipfs_gateway_hosts() -> Vec<&'static str> {
     ]
 }
 
-fn push_unique_host(out: &mut Vec<String>, s: String) {
-    if !s.is_empty() && !out.iter().any(|x| x == &s) {
-        out.push(s);
-    }
-}
-
-/// `app.pulsex.com` → `app.pulsex.com` + `pulsex.com` (parent for redirects).
-fn expand_host_suffixes(host: &str) -> Vec<String> {
-    let host = host.trim().trim_start_matches('.').to_ascii_lowercase();
-    if host.is_empty() {
-        return Vec::new();
-    }
-    let mut out = vec![host.clone()];
-    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() >= 3 {
-        out.push(format!(
-            "{}.{}",
-            parts[parts.len() - 2],
-            parts[parts.len() - 1]
-        ));
-    }
-    out
-}
-
-/// Host suffixes for `vaughan-dapp-browser --allow-host` from all trusted dApps.
-pub fn trusted_dapp_allow_hosts(dapps: &[TrustedDapp]) -> Vec<String> {
-    let mut out = Vec::new();
-    for d in dapps {
-        if let Ok(u) = url::Url::parse(&d.url) {
-            if let Some(h) = u.host_str() {
-                for s in expand_host_suffixes(h) {
-                    push_unique_host(&mut out, s);
-                }
-            }
-        }
-        for h in &d.extra_hosts {
-            for s in expand_host_suffixes(h) {
-                push_unique_host(&mut out, s);
-            }
-        }
-    }
-    out
-}
-
 /// Core trusted dApps force-merged into existing vaults on load.
 ///
 /// Keep this list stable: new third-party origins belong in
@@ -377,10 +333,24 @@ pub fn seed_only_trusted_dapps() -> Vec<TrustedDapp> {
     ]
 }
 
+/// Wallet test page seeded into **new** vaults: MetaMask's public test dApp,
+/// for exercising Connect / sign / switch flows with harmless requests.
+///
+/// Kept out of [`seed_only_trusted_dapps`] so it trusts only its exact host —
+/// its parent, `github.io`, is anyone's free hosting (see `dapp_hosts`).
+pub fn test_trusted_dapps() -> Vec<TrustedDapp> {
+    vec![TrustedDapp {
+        name: "Test dapp".into(),
+        url: "https://metamask.github.io/test-dapp/".into(),
+        extra_hosts: vec![],
+    }]
+}
+
 /// Built-in trusted dApps seeded into every **new** vault (provider origins + launcher).
 pub fn default_trusted_dapps() -> Vec<TrustedDapp> {
     let mut list = core_trusted_dapps();
     list.extend(seed_only_trusted_dapps());
+    list.extend(test_trusted_dapps());
     list
 }
 
@@ -876,6 +846,7 @@ impl StateManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::dapp_hosts::trusted_dapp_allow_hosts;
 
     fn dummy_vault() -> EncryptedVault {
         EncryptedVault {

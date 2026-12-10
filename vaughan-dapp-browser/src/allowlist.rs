@@ -11,20 +11,23 @@ pub struct Allowlist {
 
 impl Allowlist {
     /// Build from the initial URL host plus optional extra suffixes.
+    ///
+    /// Every host is taken as given — no parent domain is added here. The
+    /// wallet decides which parents are safe (only built-in, vetted dApps get
+    /// one, e.g. `pulsex.com` for `app.pulsex.com`) and passes them as extras.
+    /// Guessing a parent here once turned `metamask.github.io` into all of
+    /// `github.io`, which is anyone's free hosting.
     pub fn from_url_and_hosts(url: &str, extra: &[String]) -> Result<Self, String> {
         let parsed = Url::parse(url).map_err(|e| format!("invalid url: {e}"))?;
         let mut suffixes = Vec::new();
-        if let Some(host) = parsed.host_str() {
-            for s in expand_host_suffixes(host) {
-                push_unique(&mut suffixes, s);
-            }
-        }
-        for h in extra {
-            let t = h.trim().to_ascii_lowercase();
-            if !t.is_empty() {
-                for s in expand_host_suffixes(&t) {
-                    push_unique(&mut suffixes, s);
-                }
+        for host in parsed
+            .host_str()
+            .into_iter()
+            .chain(extra.iter().map(String::as_str))
+        {
+            let h = host.trim().trim_start_matches('.').to_ascii_lowercase();
+            if !h.is_empty() {
+                push_unique(&mut suffixes, h);
             }
         }
         if suffixes.is_empty() {
@@ -96,24 +99,6 @@ fn push_unique(out: &mut Vec<String>, s: String) {
     }
 }
 
-/// `app.pulsex.com` → `app.pulsex.com` + `pulsex.com` (parent for redirects).
-fn expand_host_suffixes(host: &str) -> Vec<String> {
-    let host = host.trim().trim_start_matches('.').to_ascii_lowercase();
-    if host.is_empty() {
-        return Vec::new();
-    }
-    let mut out = vec![host.clone()];
-    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() >= 3 {
-        out.push(format!(
-            "{}.{}",
-            parts[parts.len() - 2],
-            parts[parts.len() - 1]
-        ));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,10 +111,23 @@ mod tests {
     }
 
     #[test]
-    fn allows_parent_domain_redirect() {
+    fn allows_parent_domain_only_when_passed() {
         let a = Allowlist::from_url_and_hosts("https://app.pulsex.com/", &[]).unwrap();
+        assert!(a.check_url("https://pulsex.com/").is_err());
+        let a = Allowlist::from_url_and_hosts("https://app.pulsex.com/", &["pulsex.com".into()])
+            .unwrap();
         a.check_url("https://pulsex.com/").unwrap();
         a.check_url("https://www.pulsex.com/").unwrap();
+    }
+
+    #[test]
+    fn shared_host_site_does_not_open_its_neighbours() {
+        let a =
+            Allowlist::from_url_and_hosts("https://metamask.github.io/test-dapp/", &[]).unwrap();
+        a.check_url("https://metamask.github.io/test-dapp/")
+            .unwrap();
+        assert!(a.check_url("https://evil.github.io/").is_err());
+        assert!(a.check_url("https://github.io/").is_err());
     }
 
     #[test]

@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::core::persistence::{trusted_dapp_allow_hosts, StateManager};
+use crate::core::dapp_hosts::{host_allow_suffixes, trusted_dapp_allow_hosts};
+use crate::core::persistence::StateManager;
 use crate::error::WalletError;
 
 /// Default CDP port when MCP opens VB (`VAUGHAN_DAPP_BROWSER_CDP_PORT` overrides).
@@ -437,27 +438,14 @@ pub fn allow_suffixes_for_profile(profile: &str, url: &str) -> Result<Vec<String
     let mut suffixes = trusted_dapp_allow_hosts(&state.trusted_dapps);
     if let Ok(parsed) = Url::parse(url) {
         if let Some(host) = parsed.host_str() {
-            push_host_suffixes(&mut suffixes, host);
+            for s in host_allow_suffixes(host) {
+                if !suffixes.contains(&s) {
+                    suffixes.push(s);
+                }
+            }
         }
     }
     Ok(suffixes)
-}
-
-fn push_host_suffixes(out: &mut Vec<String>, host: &str) {
-    let h = host.trim().trim_start_matches('.').to_ascii_lowercase();
-    if h.is_empty() {
-        return;
-    }
-    if !out.iter().any(|x| x == &h) {
-        out.push(h.clone());
-    }
-    let parts: Vec<&str> = h.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() >= 3 {
-        let parent = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-        if !out.iter().any(|x| x == &parent) {
-            out.push(parent);
-        }
-    }
 }
 
 /// True when the CDP HTTP endpoint responds.

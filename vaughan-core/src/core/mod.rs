@@ -7,6 +7,7 @@ pub mod aggregator;
 pub mod assist_entitlement;
 pub mod bridge;
 pub mod broadcasts;
+pub mod dapp_hosts;
 pub mod denylist;
 pub mod dex_catalog;
 pub mod dex_lp;
@@ -74,6 +75,7 @@ pub use broadcasts::{
     mark_replaced, push_recent, BroadcastEntry, BroadcastReceipt, ReplaceKind,
     MAX_RECENT_BROADCASTS,
 };
+pub use dapp_hosts::{host_allow_suffixes, trusted_dapp_allow_hosts};
 pub use denylist::{deny_reason, is_bundled, is_denied, DenyEntry};
 pub use dex_catalog::{
     chain_label, cycle_dex_swap_venue, cycle_lp_stack, default_lp_v3_venue, default_lp_venue,
@@ -151,7 +153,7 @@ pub use network::NetworkService;
 pub use persistence::{
     core_trusted_dapps, default_ipfs_gateway_hosts, default_trusted_dapps, is_sentient_profile,
     merge_default_trusted_dapps, reject_deferred_sentient_profile, seed_only_trusted_dapps,
-    sentient_mode_enabled, trusted_dapp_allow_hosts, CustomNetwork, CustomToken, PersistedState,
+    sentient_mode_enabled, test_trusted_dapps, CustomNetwork, CustomToken, PersistedState,
     ProfileMeta, StateManager, TrustedDapp, DEFAULT_PROFILE, DEGEN_PROFILE, SENTIENT_PROFILE,
 };
 pub use piteas::{
