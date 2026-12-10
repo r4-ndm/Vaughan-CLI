@@ -6,6 +6,7 @@
 //! launched with no subcommand.
 
 pub mod app;
+mod approval_wallet;
 pub mod blocking;
 pub mod brand;
 pub mod clipboard;

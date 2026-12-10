@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::approval_wallet::{describe_signing, hw_err};
 use vaughan_core::chains::{EvmTransaction, Fee};
 use vaughan_core::core::proposal::{apply_proposal, ProposalQueue, ProposalType, TxProposal};
 use vaughan_core::core::{format_base_units, humanize, HumanizeContext, WalletState};
@@ -555,8 +556,7 @@ pub fn describe_approval(
     wallet: &WalletState,
     handle: &Handle,
 ) -> Result<(String, Vec<String>), ProviderError> {
-    let preview = describe_approval_with_fee(kind, wallet, handle)?;
-    Ok((preview.title, preview.details))
+    describe_signing(kind, wallet, handle).map(|p| (p.title, p.details))
 }
 
 /// Full approval preview including verification table and optional fee editor seed.
@@ -565,12 +565,12 @@ pub fn describe_approval_preview(
     wallet: &WalletState,
     handle: &Handle,
 ) -> Result<ApprovalPreview, ProviderError> {
-    describe_approval_with_fee(kind, wallet, handle)
+    describe_signing(kind, wallet, handle)
 }
 
-/// [`describe_approval`] plus the base [`Fee`] for transaction kinds, so the
-/// approve view can offer speed presets / custom gas before signing.
-pub fn describe_approval_with_fee(
+/// [`describe_approval`] plus the base [`Fee`] for transaction kinds. Callers use
+/// [`describe_approval_preview`], which also names the signing wallet.
+pub(crate) fn describe_approval_with_fee(
     kind: &ApprovalKind,
     wallet: &WalletState,
     handle: &Handle,
@@ -1364,7 +1364,7 @@ pub fn execute_hw_approval_detached(
             };
             handle
                 .block_on(signer.sign_personal(bytes))
-                .map_err(map_wallet_error)
+                .map_err(hw_err(wallet))
         }
         ApprovalKind::SignTypedData {
             address,
@@ -1382,18 +1382,18 @@ pub fn execute_hw_approval_detached(
             };
             handle
                 .block_on(signer.sign_typed_data(typed_data.clone()))
-                .map_err(map_wallet_error)
+                .map_err(hw_err(wallet))
         }
         ApprovalKind::SendTransaction(tx) => {
             let (evm, ctx) = detached_tx_context(wallet, tx)?;
             handle
                 .block_on(ctx.broadcast(evm, "dApp"))
                 .map(|receipt| receipt.hash)
-                .map_err(map_wallet_error)
+                .map_err(hw_err(wallet))
         }
         ApprovalKind::SignTransaction(tx) => {
             let (evm, ctx) = detached_tx_context(wallet, tx)?;
-            handle.block_on(ctx.sign_raw(evm)).map_err(map_wallet_error)
+            handle.block_on(ctx.sign_raw(evm)).map_err(hw_err(wallet))
         }
         ApprovalKind::Connect { .. }
         | ApprovalKind::SwitchChain { .. }
@@ -1431,15 +1431,6 @@ fn grouped_hash(hash: &alloy::primitives::B256) -> String {
         .map(|c| std::str::from_utf8(c).unwrap_or_default())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Chrome flash for a failed hardware sign from a dApp request.
-pub fn hw_sign_failure_message(err: &ProviderError) -> String {
-    match err {
-        ProviderError::UserRejected => "dApp request rejected on the device".into(),
-        ProviderError::Internal(detail) => format!("dApp sign failed: {detail}"),
-        other => format!("dApp sign failed: {other}"),
-    }
 }
 
 /// Build the dApp tx and snapshot signer + RPC under a brief wallet lock, so
@@ -1528,15 +1519,6 @@ mod tests {
     use tokio_tungstenite::tungstenite::protocol::Message;
     use vaughan_core::chains::evm::networks::get_network_by_chain_id;
     use vaughan_provider::RequestHandler;
-
-    #[test]
-    fn hw_sign_failure_message_keeps_reason() {
-        let msg = hw_sign_failure_message(&ProviderError::Internal(
-            "Trezor not ready — unlock, check USB".into(),
-        ));
-        assert!(msg.contains("Trezor not ready"));
-        assert!(hw_sign_failure_message(&ProviderError::UserRejected).contains("rejected"));
-    }
 
     #[test]
     fn device_hash_lines_group_spec_hashes() {

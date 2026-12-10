@@ -214,10 +214,10 @@ impl LedgerSignerBackend {
             .map_err(map_ledger)?;
         let got = signer.address().to_string();
         if !got.eq_ignore_ascii_case(&self.record.address) {
-            return Err(WalletError::HardwareUnsupported(format!(
-                "Ledger address {got} does not match watch record {}",
-                self.record.address
-            )));
+            return Err(WalletError::HardwareWalletMismatch {
+                device: got,
+                expected: self.record.address.clone(),
+            });
         }
         Ok(signer)
     }

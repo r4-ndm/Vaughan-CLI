@@ -99,6 +99,19 @@ pub enum WalletError {
     #[error("hardware unsupported: {0}")]
     HardwareUnsupported(String),
 
+    /// The hardware device unlocked a different wallet than the selected one.
+    ///
+    /// Usually a passphrase (hidden wallet) that belongs to another wallet on
+    /// the same device. Both fields are public addresses, never secrets; the
+    /// host can resolve them to wallet labels for a clearer message.
+    #[error("hardware wallet mismatch: device opened {device}, selected wallet is {expected}")]
+    HardwareWalletMismatch {
+        /// Address the device derived at the wallet's path.
+        device: String,
+        /// Address of the selected (watch-record) wallet.
+        expected: String,
+    },
+
     /// Fallback for uncategorized errors.
     #[error("{0}")]
     Other(String),
@@ -171,6 +184,11 @@ impl WalletError {
             Self::AccountNotFound(_) => "The requested wallet was not found.".to_string(),
             Self::NetworkNotFound(_) => "The requested network is not configured.".to_string(),
             Self::HardwareUnsupported(msg) => msg.clone(),
+            Self::HardwareWalletMismatch { device, expected } => format!(
+                "The hardware wallet opened {device}, not the selected wallet {expected}. \
+                 If you use a passphrase, it belongs to another wallet — re-enter the \
+                 selected wallet's passphrase, or switch wallets (F3, Enter)."
+            ),
         }
     }
 }
@@ -224,6 +242,23 @@ mod tests {
         assert!(e.user_message().contains("does not match signer"));
         let trezor = WalletError::SigningFailed("Trezor: Connection refused".into());
         assert!(trezor.user_message().contains("Trezor"));
+    }
+
+    #[test]
+    fn wallet_mismatch_names_both_addresses_and_the_fix() {
+        let e = WalletError::HardwareWalletMismatch {
+            device: "0x00000000000000000000000000000000000000aa".into(),
+            expected: "0x00000000000000000000000000000000000000bb".into(),
+        };
+        let msg = e.user_message();
+        assert!(msg.contains("0x00000000000000000000000000000000000000aa"));
+        assert!(msg.contains("0x00000000000000000000000000000000000000bb"));
+        assert!(msg.contains("passphrase"));
+        // Must not read as a user cancel (the provider maps those to 4001).
+        let lower = msg.to_lowercase();
+        assert!(
+            !lower.contains("cancel") && !lower.contains("reject") && !lower.contains("denied")
+        );
     }
 
     #[test]
