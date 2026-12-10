@@ -27,6 +27,14 @@ Checkbox tasks, ordered by phase. Requirement IDs reference `REQUIREMENTS.md`.
         compiled without `--features railgun`. Unblocks on a newer `railgun-rust` rev or wasmer 7.x.
       Unmaintained notices (paste, pin-utils, derivative, proc-macro-error2, memmap2) are warnings,
       not failures; re-check them whenever alloy or the RAILGUN rev moves.
+      - [x] **RUSTSEC-2026-0664 `ark-crypto-primitives` 0.6.0** (high, 7.5: Merkle multi-proofs with
+        only the first opening valid) — RAILGUN only, via `ark-circom` / `ark-groth16` at the
+        `f5b1821` pin. Cleared 2026-12-10 by a lockfile-only bump to 0.6.1 (version + checksum;
+        `cargo update -p` also re-resolved unrelated `itertools` / `windows-sys` / `getrandom`
+        edges, so it was not used). 0.6.0 → 0.6.1 only hardens `Path::verify` /
+        `MultiPath::verify`; dependencies identical. Rev pin unchanged.
+        `scripts/audit.sh` also matched only "vulnerabilities found", so a single advisory
+        ("1 vulnerability found!") was reported as "advisory DB unreachable"; now matches both.
 
 ## Phase 1 — EOA wallet on PulseChain
 
@@ -707,6 +715,7 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
   - [ ] Manual Sepolia run: shield test WETH → confirm → `r` rescan shows the new note (Gate 2 evidence)
   - [ ] POI aggregator serves Sepolia (Gate 2)
 - [ ] Phase 3: Merkle-root verification, prover (private module cache dir), POI, two-step send/unshield, linkage warning — Gate 3 (+ licence blocker cleared) before mainnet
+  - [ ] **Gate 3 blocker (2026-12-10): RAILGUN must migrate off BN254 first.** BN254 is now considered breakable (one-time ~68-bit precomputation, then ~$48k per forged Groth16 proof; see `docs/decisions/railgun-go-no-go.md` → Threat model). No mainnet shield/unshield until RAILGUN governance has upgraded its circuits and verifiers to a safe curve. Also watch: malicious governance proposal 33 (upgrade to an unverified drainer; unsponsored as of 2026-12-07, per ETHBEAT).
   - [x] Foundations (2026-11-04): on-chain Merkle root history verification (`verify_merkle_root`), owner-only prover cache dir (`0700`), proofless UTXO selection and preview (`preview_unshield`), ephemeral `SpendingAccount` (zeroized on drop), proposal generation (`create_unshield_proposal`), two-step unshield flow in TUI (`UnshieldFlow`, `u` key in Private panel) adhering strictly to CLAUDE.md Rule 5; unit tests
   - [x] Measure Cranelift compile time / memory for the 13×13 POI witness (2026-12-08): 0.37 s / 280 MB on 16 cores, 2.4 s on 1 core; no worse than the transact 13x01 witness already on Cranelift, module cached → Cranelift is fine (go/no-go doc → Licences)
   - [x] Rebase Singlepass patch 01 onto upstream `main` `f5b1821` (2026-12-08): 123 tests pass with and without default features
