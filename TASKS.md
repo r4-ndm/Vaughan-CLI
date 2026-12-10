@@ -986,6 +986,29 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
         (2026-12-10): Wallet line, F3 locked on the card, wrong passphrase → red box
         naming both wallets, right passphrase signs. Not live-tested: a *site* request
         abandoning an un-Entered F3 preview (Hyperliquid had nothing left to sign).
+      - [x] Site request live check (2026-12-10, MetaMask test dapp `personal_sign`): F3
+        preview of T1-PX-ETHW dropped when the card opened; card said `Wallet:
+        perp-Px-hyper`; signature recovers to that wallet (`cast wallet verify`). A committed
+        F3 switch also reached the page (`accountsChanged`) without a reload.
+- [ ] **dApp sign card times out during Trezor PIN + passphrase** (2026-12-10) — the 60 s
+      stale-prompt auto-deny ran out while the user entered PIN and hidden-wallet passphrase;
+      the site got "provider timeout" (nothing signed). Pause or extend the timer while the
+      device is asking for input.
+- [ ] **`personal_sign` card shows the message as hex** (2026-12-10) — `0x4578…6765` instead
+      of "Example `personal_sign` message". Show UTF-8 text when the bytes decode cleanly
+      (MetaMask does), hex otherwise.
+- [x] **Saved dApp trusted its whole parent domain** (2026-12-10) — every trusted dApp (and
+      each `extra_hosts` entry) also trusted `<last two labels>`, so a user-added
+      `metamask.github.io` let any `*.github.io` page load in the dApp browser and auto-connect
+      in Operator mode (signing still needed the card). Now only built-in vetted dApps get
+      their parent (`core/dapp_hosts.rs`); user sites and `extra_hosts` are exact; the dApp
+      browser no longer re-expands hosts it is given. Built-in `pulsex.mypinata.cloud` no
+      longer opens all of `mypinata.cloud`. MetaMask's test dapp is seeded into new wallets
+      (exact host only) for future live checks.
+- [ ] **MCP `browser_open` allowlist check always passes** (found 2026-12-10, not fixed) —
+      `allow_suffixes_for_profile` adds the requested URL's own host before
+      `check_url_allowed` runs, so an agent can open any https site in VB. Decide whether
+      that is intended (agent browsing) or should require a trusted dApp.
 
 ## Distribution — npm as a human install path (scoped 2026-11-13, not started)
 

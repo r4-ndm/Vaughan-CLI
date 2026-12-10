@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::core::aggregator::AGG_VENUES;
-use crate::core::persistence::{trusted_dapp_allow_hosts, TrustedDapp};
+use crate::core::dapp_hosts::trusted_dapp_allow_hosts;
+use crate::core::persistence::TrustedDapp;
 
 /// How much wallet-connect autonomy MCP / VB agents receive before signing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -139,6 +140,16 @@ mod tests {
         assert!(operator_connect_allowed("https://beta.switch.win", &dapps));
         assert!(operator_connect_allowed("https://9x.9mm.pro", &dapps));
         assert!(operator_connect_allowed("https://app.piteas.io", &dapps));
+    }
+
+    #[test]
+    fn operator_test_dapp_does_not_open_all_of_github_io() {
+        let dapps = default_trusted_dapps();
+        assert!(operator_connect_allowed(
+            "https://metamask.github.io",
+            &dapps
+        ));
+        assert!(!operator_connect_allowed("https://evil.github.io", &dapps));
     }
 
     #[test]
