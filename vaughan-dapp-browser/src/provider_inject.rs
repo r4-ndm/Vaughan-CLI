@@ -31,6 +31,15 @@ const SCRIPT: &str = r##"(function() {
   // "ok" notices fade on their own; "wait" and "err" stay until the next
   // notice or a click, because the user has to act on them.
   const TOAST_OK_MS = 4000;
+  // Reads answer in well under a second; 120 s only catches a wedged bridge.
+  const READ_TIMEOUT_MS = 120000;
+  // Approvals include the human: reading the card, then a hardware wallet's
+  // PIN, passphrase and on-device confirm. 120 s from the click ran out mid
+  // Trezor entry (2026-12-10) and the page dropped a signature the user had
+  // made. Vaughan always answers these (an untouched card auto-denies after
+  // 60 s; a wallet that quits fails them via the extension), so this is only
+  // a backstop.
+  const APPROVAL_TIMEOUT_MS = 600000;
   let toastTimer = null;
   function showBanner(text, kind) {
     try {
@@ -131,7 +140,7 @@ const SCRIPT: &str = r##"(function() {
           if (sensitive) showBanner("Vaughan bridge timeout - unlock Vaughan / check Web list. (click to dismiss)", "err");
           reject(Object.assign(new Error("Vaughan provider timeout"), { code: 4900 }));
         }
-      }, 120000);
+      }, sensitive ? APPROVAL_TIMEOUT_MS : READ_TIMEOUT_MS);
     });
   }
 
@@ -355,6 +364,8 @@ mod tests {
         assert!(s.contains("vaughan-page"));
         assert!(s.contains("wallet_requestPermissions"));
         assert!(s.contains("isSensitive"));
+        assert!(s.contains("sensitive ? APPROVAL_TIMEOUT_MS : READ_TIMEOUT_MS"));
+        assert!(s.contains("const APPROVAL_TIMEOUT_MS = 600000;"));
         assert!(!s.contains("new WebSocket"));
     }
 

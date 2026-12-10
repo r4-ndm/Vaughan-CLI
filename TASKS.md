@@ -990,10 +990,13 @@ Pass: NFT minted on 943; no agent re-prompt between steps; `cargo test -p vaugha
         preview of T1-PX-ETHW dropped when the card opened; card said `Wallet:
         perp-Px-hyper`; signature recovers to that wallet (`cast wallet verify`). A committed
         F3 switch also reached the page (`accountsChanged`) without a reload.
-- [ ] **dApp sign card times out during Trezor PIN + passphrase** (2026-12-10) — the 60 s
-      stale-prompt auto-deny ran out while the user entered PIN and hidden-wallet passphrase;
-      the site got "provider timeout" (nothing signed). Pause or extend the timer while the
-      device is asking for input.
+- [x] **dApp sign request timed out during Trezor PIN + passphrase** (2026-12-10) — the page
+      script gave every request 120 s from the click, covering card reading *and* the device's
+      PIN / passphrase / confirm, so the site got "Vaughan provider timeout" and a signature
+      made after that was dropped. (The TUI's 60 s auto-deny only runs while the card is
+      unanswered and was not the cause.) Approval requests now get a 10 min backstop (reads
+      keep 120 s), and the extension fails in-flight requests as soon as the wallet's socket
+      closes, so the long backstop never leaves a request hanging.
 - [ ] **`personal_sign` card shows the message as hex** (2026-12-10) — `0x4578…6765` instead
       of "Example `personal_sign` message". Show UTF-8 text when the bytes decode cleanly
       (MetaMask does), hex otherwise.

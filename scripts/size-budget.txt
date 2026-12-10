@@ -42,7 +42,7 @@ fn 159 vaughan-core/src/chains/evm/adapter/mod.rs::get_assets#1
 fn 150 vaughan-core/src/core/humanizer/erc20.rs::try_humanize#1
 fn 246 vaughan-core/src/core/proposal_review.rs::review_mcp_proposal_with#1
 fn 150 vaughan-core/src/core/proposal_verify.rs::lp_deploy_step_verify_rows_with_job#1
-fn 227 vaughan-dapp-browser/src/extension_assets.rs::background_js#1
+fn 223 vaughan-dapp-browser/src/extension_assets.rs::background_js#1
 fn 203 vaughan-hl/src/engine.rs::evaluate_closed_candle_tick#1
 fn 348 vaughan-hl/src/live.rs::run_live_inner#1
 fn 535 vaughan-hl/src/main.rs::main#1
